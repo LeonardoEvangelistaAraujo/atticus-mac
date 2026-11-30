@@ -31,6 +31,27 @@ class AssistantRuntimeTests(unittest.TestCase):
         self.assertIn('hello', local.call_args.args[1][-2]['content'])
         self.assertTrue(a.run.ok)
 
+    def test_invalid_local_response_is_repaired_before_using_cloud(self):
+        self.prefs['cloudFallback'] = 'codex-claude'
+        with patch.object(runtime, 'ollama_turn', side_effect=[ValueError('Invalid args'), response(text='What time should it start?')]) as local, patch.object(runtime, 'cloud_turn') as cloud:
+            reply, _, _ = a.run('Create a calendar event', request='Create a calendar event')
+        self.assertEqual(local.call_count, 2); cloud.assert_not_called()
+        self.assertEqual(reply, 'What time should it start?')
+
+    def test_conversation_helpers_require_creation_preview_and_restore_environment(self):
+        def act(args):
+            self.assertEqual(os.environ.get('ATTICUS_CONFIRM_CREATION'), '1')
+            return '{"events":[]}', False
+        with patch.dict(os.environ, ATTICUS_CONFIRM_CREATION='previous'), patch.object(runtime, 'ollama_turn', side_effect=[response('tool','Checking',['--calendar','{"action":"list"}']),response()]), patch.object(a,'do_action',side_effect=act):
+            a.run('Read calendar',request='Read calendar')
+            self.assertEqual(os.environ['ATTICUS_CONFIRM_CREATION'],'previous')
+
+    def test_permission_receipt_is_not_mistaken_for_a_saved_calendar_event(self):
+        create=response('tool','Creating event',['--calendar','{"action":"add","title":"Cinema"}'])
+        with patch.object(runtime,'ollama_turn',side_effect=[create,create,response(text='Saved')]), patch.object(a,'do_action',side_effect=[('Calendar is on now. Retry the calendar tool.',False),('{"event":{"id":"saved-event"}}',False)]) as act:
+            a.run('Create event',request='Create event')
+        self.assertEqual(act.call_count,2)
+
     def test_helper_receipt_goes_back_to_model(self):
         receipts = []
         def turn(host, messages):

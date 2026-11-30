@@ -40,6 +40,8 @@ Use --calendar for ALL calendar work, --reminders for ALL reminders, --projects 
 Start with the relevant helper's --help when you need its schema. Use observed IDs to change items.
 Ask for missing scheduling details. Check existing events for conflicts before adding production blocks.
 Creating a saved project plan does NOT create calendar events; only say scheduled after calendar receipts.
+Create reminders only when requested; a calendar event does not imply a separate reminder.
+Calendar/reminder creation shows the user an exact confirmation preview. Never claim it is saved until the tool returns a successful receipt.
 When asked to schedule a whole project, show the proposed time blocks and resolve missing details first.
 For video work, use pre-production (research, script, storyboard, shot list), production (shooting,
 audio, B-roll), post-production (edit, sound, color, captions, review), delivery and custom stages.
@@ -150,7 +152,7 @@ def protocol_examples():
     ]
     return '\nEXACT RESPONSE EXAMPLES (syntax examples only, never actions to execute):\n' + '\n'.join(
         question + '\n' + json.dumps({'kind':'tool','text':'Preparing your request','args':args}) for question, args in examples
-    ) + '\nFor JSON helpers args has exactly TWO strings: the helper flag and one complete JSON object encoded as a string. Never use key/value command arguments. Tool text describes work in progress; never claim it is saved before a receipt.\n'
+    ) + '\nClarification example: Can you create a calendar event?\n' + json.dumps({'kind':'answer','text':'What should I call the event, when should it start, and how long should it last?','args':[]}) + '\nFor JSON helpers args has exactly TWO strings: the helper flag and one complete JSON object encoded as a string. Never use key/value command arguments. Answers and questions have an EMPTY args array. Ask missing calendar details yourself; no escalation is needed. Tool text describes work in progress; never claim it is saved before a receipt.\n'
 
 
 def cloud_turn(a, provider, messages):
@@ -201,7 +203,7 @@ def run(a, task, shots=(), request=None):
     if not a.wait_commit():
         a.run.why = 'cancelled'
         return 'Request cancelled.', 0, []
-    provider, steps, ledger, writes = a.client(), [], [], {}
+    provider, steps, ledger, writes, repaired = a.client(), [], [], {}, set()
     allowed = set(a.DO_FLAGS) - {'--look'}  # this protocol has text observations; initial vision images are attached below
     system = PROTOCOL + '\nAvailable helpers: ' + ', '.join(sorted(allowed))
     system += '\nCurrent local date and time: ' + datetime.now().astimezone().isoformat()
@@ -233,6 +235,12 @@ def run(a, task, shots=(), request=None):
             if result['kind'] == 'answer' and not result['text'].strip():
                 raise ValueError('The model returned an empty answer.')
         except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
+            if a.TURN:
+                a.TURN.setdefault('provider_errors', []).append({'provider':provider, 'error':str(error)[:200]})
+            if provider == 'ollama' and isinstance(error, (ValueError, KeyError, TypeError)) and provider not in repaired:
+                repaired.add(provider)
+                messages.append({'role':'user','content':'Your response format was invalid. Return exactly kind, text, args. For answers or clarification questions use kind answer and args: []. For tools use the exact helper examples. Do not repeat completed actions; their receipts are above.'})
+                continue
             if fallbacks:
                 previous, provider = provider, fallbacks.pop(0)
                 a.run.escalated = True
@@ -266,14 +274,24 @@ def run(a, task, shots=(), request=None):
         elif key in writes:
             output, failed = 'Already completed in this request; do not repeat: ' + writes[key], False
         else:
-            a.say('▸', result['text'] or 'Working on your request')
-            output, failed = a.do_action(args)
+            a.say('▸', 'Checking your calendar request' if args[0] == '--calendar' else 'Checking your reminder request' if args[0] == '--reminders' else result['text'] or 'Working on your request')
+            prior_confirmation = os.environ.get('ATTICUS_CONFIRM_CREATION')
+            os.environ['ATTICUS_CONFIRM_CREATION'] = '1'
+            try:
+                output, failed = a.do_action(args)
+            finally:
+                if prior_confirmation is None: os.environ.pop('ATTICUS_CONFIRM_CREATION', None)
+                else: os.environ['ATTICUS_CONFIRM_CREATION'] = prior_confirmation
+            verified_write = False
             try:
                 parsed = json.loads(output)
                 if isinstance(parsed, dict) and (parsed.get('error') or parsed.get('need')): failed = True
+                if isinstance(parsed, dict):
+                    receipt_keys = {'--calendar': ('event', 'deleted'), '--reminders': ('reminder', 'deleted'), '--projects': ('project',)}.get(args[0], ())
+                    verified_write = any(isinstance(parsed.get(key), dict) and bool(parsed[key].get('id')) for key in receipt_keys)
             except (ValueError, TypeError):
                 if output.startswith(('No change made.', 'Request cancelled.', 'No matching event.', 'No event selected.', 'Not now:')): failed = True
-            if not failed and mutation(args): writes[key] = output
+            if not failed and mutation(args) and verified_write: writes[key] = output
             a.run.work = True
             a.run.ran.append(a.shlex.join([a.ME, *args]))
             steps.append(result['text'] or args[0])

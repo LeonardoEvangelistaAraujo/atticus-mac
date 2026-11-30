@@ -861,6 +861,14 @@ func usableReadAloudVoice(_ words: String) -> String? {
     return preferredReadAloudVoice(selections, voices: voices, names: names, selected: Prefs.str("voice"), region: Locale.current.region?.identifier, majorVersion: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
                                    language: NLLanguageRecognizer.dominantLanguage(for: words)?.rawValue ?? "en")
 }
+func readAloudVoiceChoices() -> [[String: String]] {
+    let voices = AVSpeechSynthesisVoice.speechVoices()
+    return (installedSayVoices ?? []).sorted().map { name in
+        let voice = voices.first { sayVoiceName($0.name, names: [name]) == name }
+        let language = voice.flatMap { Locale.current.localizedString(forIdentifier: $0.language) }
+        return ["id": name, "name": name + (language.map { " · " + $0 } ?? "")]
+    }
+}
 func readAloudArguments(_ words: String, pick: (String) -> String? = usableReadAloudVoice, rate: Double = Prefs.num("voiceRate"), compactTip: () -> Void) -> [String] {
     let voice = pick(words)
     if voice == nil { compactTip() }
@@ -3745,6 +3753,14 @@ final class App: NSObject, WKScriptMessageHandler {
     let wakeMic = Mic()
     var wakeRecognizer: SFSpeechRecognizer?
     var wakeTask: SFSpeechRecognitionTask?, wakeRequest: SFSpeechAudioBufferRecognitionRequest?
+    var wakeAnalyzer: SpeechAnalyzer?, wakeFeed: AsyncStream<AnalyzerInput>.Continuation?
+    var wakeSetup: Task<Void, Never>?, wakeReading: Task<Void, Never>?, wakePreparing = false
+    var wakeListening: Bool { wakeRequest != nil || wakeAnalyzer != nil || wakePreparing }
+    var listeningStatus = "Wake word is off."
+    func listening(_ text: String) {
+        guard listeningStatus != text else { return }
+        listeningStatus = text; Atticus.settings.send("listening", text)
+    }
     var wakeID = 0, wakeRetry = Date.distantPast, wakeBegan = Date.distantPast, wakeDevice = ""
     var wakeBackoff = 1.0, wakePermissionID = 0, wakeWhy = "?"
     static var wakeName: String {   // blank would match everything, so it falls back
@@ -3757,8 +3773,11 @@ final class App: NSObject, WKScriptMessageHandler {
     func stopWake() {
         wakeID += 1
         let task = wakeTask, request = wakeRequest
+        let analyzer = wakeAnalyzer, feed = wakeFeed
+        wakeSetup?.cancel(); wakeReading?.cancel()
+        wakeSetup = nil; wakeReading = nil; wakeAnalyzer = nil; wakeFeed = nil; wakePreparing = false
         wakeTask = nil; wakeRequest = nil; wakeRecognizer = nil
-        wakeMic.stop { task?.cancel(); request?.endAudio() }   // drain audio callbacks before ending their request
+        wakeMic.stop { task?.cancel(); request?.endAudio(); feed?.finish(); Task { await analyzer?.cancelAndFinishNow() } }   // drain audio callbacks before ending their request
     }
     func wakeFailed() {
         if Date().timeIntervalSince(wakeBegan) > 10 { wakeBackoff = 1 }
@@ -3767,27 +3786,90 @@ final class App: NSObject, WKScriptMessageHandler {
     func clickMicrophone(quiet: Bool = false) {
         clickTalk = true; start(dictate: false, quiet: quiet); if !engine.isRunning { clickTalk = false }
     }
+    func startAnalyzerWake(_ device: AVCaptureDevice) {
+        wakePreparing = true; wakeID += 1; let id = wakeID
+        wakeBegan = Date(); wakeDevice = device.uniqueID
+        listening("Preparing on-device wake-word listening…")
+        wakeSetup = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let locales = await SpeechTranscriber.supportedLocales
+                let locale = supportedSpeechLocale(locales)
+                let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+                if let install = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) { try await install.downloadAndInstall() }
+                guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
+                    throw NSError(domain: "WakeWord", code: 1, userInfo: [NSLocalizedDescriptionKey: "No supported speech audio format."])
+                }
+                guard wakeID == id, !Task.isCancelled else { return }
+                let (stream, feed) = AsyncStream<AnalyzerInput>.makeStream()
+                let analyzer = SpeechAnalyzer(modules: [transcriber])
+                wakeAnalyzer = analyzer; wakeFeed = feed; wakePreparing = false
+                wakeReading = Task { @MainActor [weak self] in
+                    do {
+                        for try await result in transcriber.results {
+                            guard let self, wakeID == id, !Task.isCancelled else { return }
+                            if Self.hasWakeWord(String(result.text.characters), word: Self.wakeName) {
+                                wakeBackoff = 1; stopWake(); handsFree = true; clickMicrophone(); return
+                            }
+                        }
+                        if let self, wakeID == id { wakeFailed() }
+                    } catch {
+                        if let self, wakeID == id {
+                            listening("Wake word unavailable: " + error.localizedDescription)
+                            NSLog("Wake word: analyzer error %@", error.localizedDescription); wakeFailed()
+                        }
+                    }
+                }
+                let context = AnalysisContext(); context.contextualStrings[.general] = [Self.wakeName]
+                try await analyzer.setContext(context); try await analyzer.start(inputSequence: stream)
+                guard wakeID == id, !Task.isCancelled else { return }
+                var converter: AVAudioConverter?, source: AVAudioFormat?
+                wakeMic.start(device, sampleRate: format.sampleRate, { buffer in
+                    if buffer.format == format { feed.yield(AnalyzerInput(buffer: buffer)); return }
+                    if source != buffer.format { source = buffer.format; converter = AVAudioConverter(from: buffer.format, to: format) }
+                    guard let converter, let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(Double(buffer.frameLength) * format.sampleRate / buffer.format.sampleRate) + 1) else { return }
+                    var given = false, error: NSError?
+                    converter.convert(to: output, error: &error) { _, status in
+                        if given { status.pointee = .noDataNow; return nil }; given = true; status.pointee = .haveData; return buffer
+                    }
+                    if error == nil && output.frameLength > 0 { feed.yield(AnalyzerInput(buffer: output)) }
+                }) { [weak self] result in
+                    guard let self, wakeID == id else { return }
+                    if case .failure(let error) = result { listening("Microphone unavailable: " + error.localizedDescription); wakeFailed() }
+                    else { wakeBegan = Date(); listening("Listening for “\(Self.wakeName)”."); NSLog("Wake word: SpeechAnalyzer listening") }
+                }
+            } catch {
+                guard wakeID == id else { return }
+                listening("Wake word unavailable: " + error.localizedDescription)
+                NSLog("Wake word: setup error %@", error.localizedDescription); wakeFailed()
+            }
+        }
+    }
     func wakeTick() {
         let waits: [(String, Bool)] = [("off", !Prefs.bool("wakeWord")), ("paused", Prefs.bool("paused")), ("asleep", wakeSleeping), ("inactive", wakeInactive),
             ("meeting", meeting.running), ("busy", busy), ("talking", engine.isRunning), ("dictating", dictating), ("typing", composing),
-            ("shortcut", shortcutDown || dictateShortcutDown), ("box", panel.isVisible && !handsFree),
+            ("shortcut", shortcutDown || dictateShortcutDown),
             ("speaking", voice?.isRunning == true || drawing.voice?.isRunning == true), ("sound", cueSound?.isPlaying == true || Date() < cueEnds),
             ("onboarding", onboarding.win != nil), ("mic permission", AVCaptureDevice.authorizationStatus(for: .audio) != .authorized),
             ("speech permission", SFSpeechRecognizer.authorizationStatus() != .authorized)]
         let why = waits.first { $0.1 }?.0 ?? ""
-        if why != wakeWhy { wakeWhy = why; NSLog("Wake word: %@", why.isEmpty ? "listening" : "waits (\(why))") }   // app.err shows why it is not listening
+        if why != wakeWhy {
+            wakeWhy = why; NSLog("Wake word: %@", why.isEmpty ? "listening" : "waits (\(why))")
+            if !why.isEmpty { listening(why == "off" ? "Wake word is off." : engine.isRunning && handsFree ? "Listening to you. Pause to send." : "Listening paused: \(why).") }
+        }
         guard why.isEmpty else {
-            if wakeRequest != nil { stopWake() }; return
+            if wakeListening { stopWake() }; return
         }
         if handsFree && followUp {
             followUp = false; stopWake(); clickMicrophone(quiet: true); return
         }
         let device = listenMic().flatMap { AVCaptureDevice(uniqueID: $0.uid) } ?? AVCaptureDevice.default(for: .audio)
-        if wakeRequest != nil {
-            if device?.uniqueID != wakeDevice || Date().timeIntervalSince(wakeBegan) > 50 { wakeFailed() }
+        if wakeListening {
+            if device?.uniqueID != wakeDevice || !wakePreparing && Date().timeIntervalSince(wakeBegan) > 50 { wakeFailed() }
             return
         }
         guard Date() >= wakeRetry else { return }   // waiting out a backoff must not push the retry later
+        if let device, SpeechTranscriber.isAvailable { startAnalyzerWake(device); return }
         guard let device,
               let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US")),
               recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else { NSLog("Wake word: no on-device recognizer or mic, retry in 30 s"); wakeRetry = Date().addingTimeInterval(30); return }
@@ -3803,7 +3885,7 @@ final class App: NSObject, WKScriptMessageHandler {
                     wakeBackoff = 1
                     stopWake(); handsFree = true; clickMicrophone()
                 } else if error != nil || result?.isFinal == true {
-                    if let error { NSLog("Wake word: recognizer error %@", error.localizedDescription) }
+                    if let error { listening("Wake word unavailable: " + error.localizedDescription); NSLog("Wake word: recognizer error %@", error.localizedDescription) }
                     if error == nil { wakeBackoff = 1 }; wakeFailed()
                 }
             }
@@ -3824,7 +3906,7 @@ final class App: NSObject, WKScriptMessageHandler {
                 missingVoicePermission(mic ? "speech" : "microphone") { [weak self] in
                     Prefs.set("wakeWord", true); self?.enableWakeWord(settings: true)
                 }
-            } else if SFSpeechRecognizer(locale: Locale(identifier: "en-US"))?.supportsOnDeviceRecognition != true {
+            } else if !SpeechTranscriber.isAvailable && SFSpeechRecognizer(locale: Locale(identifier: "en-US"))?.supportsOnDeviceRecognition != true {
                 Prefs.set("wakeWord", false)
                 Atticus.settings.send("notice", ["text": "On-device Speech Recognition is unavailable on this Mac."])
             }
@@ -4562,7 +4644,10 @@ final class App: NSObject, WKScriptMessageHandler {
             if let k = b["off"] as? String, ["tips", "support"].contains(k) { Atticus.settings.apply(k, false); Atticus.settings.push() }   // a tip's own "Turn off"; never safe mode
             if let v = b["improve"] as? Bool { Atticus.settings.apply("improve", v); Atticus.settings.push() }
             if let item = b["memory"] as? [String: Any] { Atticus.settings.reveal(item) }   // a receipt's item: Settings → Memory, at that item
-            if let ok = b["allow"] as? Bool, !askFile.isEmpty { allow(ok) }
+            if let ok = b["allow"] as? Bool, !askFile.isEmpty {
+                if askNeed["approval"] as? Bool == true { stopOfferInput(); retryOffer = false }
+                allow(ok)
+            }
             return
         }
         let size = ((m.body as? [NSNumber]) ?? [m.body as? NSNumber].compactMap { $0 }).map { CGFloat($0.doubleValue) }
@@ -5170,6 +5255,7 @@ final class App: NSObject, WKScriptMessageHandler {
         if busy && !replying {   // pressed again while it works = cancel
             return cancel()
         }
+        if !dictate && Prefs.bool("wakeWord") { handsFree = true }   // a shortcut-started voice chat also resumes listening after replies
         talkPath = []; talkReleased = false
         cancelFast(); noteHidden()
         speechTrace = ProcessInfo.processInfo.environment["ATTICUS_SPEECH_TIMING"] == "1" ? SpeechTrace("\(dictate ? "dictation" : "talk")/\(Prefs.str("speechModel"))", began: speechPressedAt ?? ProcessInfo.processInfo.systemUptime) : nil
@@ -5260,7 +5346,7 @@ final class App: NSObject, WKScriptMessageHandler {
                 guard let self, listenID == listeningID, engine.isRunning, !whisperReleasing else { return t.invalidate() }
                 sampleTalkPointer()
                 let f = (dictating ? dictateHotkey() : hotkey()).flags, held = Date().timeIntervalSince(began)
-                if clickTalk && text.isEmpty && held > 8 { t.invalidate(); if quietFollowUp { hush(); fadeIdleHandsFree(); return }; if offerText != nil { stopOfferInput(); return }; hush(); js("stopped", ""); return hide(after: 3) }   // nothing said: stop the mic quietly
+                if clickTalk && text.isEmpty && held > 8 { t.invalidate(); if offerText != nil { stopOfferInput(); if askNeed["approval"] as? Bool == true && handsFree { clickMicrophone(quiet: true) }; return }; if quietFollowUp { hush(); fadeIdleHandsFree(); return }; hush(); js("stopped", ""); return hide(after: 3) }   // a silent approval keeps the pending request alive
                 if whisper && clickTalk && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && Date().timeIntervalSince(whisperVoice) >= 1.3 { t.invalidate(); return stop() }   // heard() is too late for the 1.3 s pause
                 if whisper { whisperTick(listeningID) }
                 else if dictating && held >= nextSpeechRollover { nextSpeechRollover += 50; rolloverSpeech(listeningID: listeningID) }
@@ -5799,6 +5885,14 @@ final class App: NSObject, WKScriptMessageHandler {
         if !heard { js("listen", keep); if let s = selection { js("selected", s.text) } }; show(); js("words", t); run(t)
     }
 
+    func resumeApprovalListening() {
+        guard askNeed["approval"] as? Bool == true, handsFree else { return }
+        let path = askFile
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self, askFile == path, retryOffer, !engine.isRunning else { return }
+            clickMicrophone(quiet: true)   // an ambiguous reply leaves approval pending
+        }
+    }
     func finish() {
         guard busy else { return }   // cancelled while the last words landed
         if let old = offerText {
@@ -5808,7 +5902,9 @@ final class App: NSObject, WKScriptMessageHandler {
                 if transcriptKey(response) == "next" { unwarm(); drawing.next(); busy = proc?.isRunning == true; return }
                 hush(keepReply: false, keepWarm: true); typed(response, heard: true); return
             }
-            js("respond", response); return
+            js("respond", response)
+            resumeApprovalListening()
+            return
         }
         if fastBusy || selectionPending {
             let g = stops
@@ -5898,7 +5994,11 @@ final class App: NSObject, WKScriptMessageHandler {
                         guard (3...6).contains(p.count) else { continue }
                         self.retryOffer = p.count >= 5 && p[4] == "retry"
                         self.askNeed = p.count == 6 && !self.retryOffer ? (try? JSONSerialization.jsonObject(with:Data(p[5].utf8))) as? [String:Any] ?? [:] : [:]
-                        self.askFile = p[2]; self.show(); self.js("ask", [p[0], p[1], self.retryOffer ? "retry" : "", self.retryOffer && p.count == 6 ? p[5] : ""]); continue
+                        self.askFile = p[2]; self.show(); self.js("ask", [p[0], p[1], self.retryOffer ? "retry" : "", self.retryOffer && p.count == 6 ? p[5] : ""])
+                        if ["Create this calendar event?", "Create this reminder?"].contains(p[0]) && self.handsFree {
+                            self.askNeed["approval"] = true; self.retryOffer = true; self.clickMicrophone(quiet: true)
+                        }
+                        continue
                     }
                     if line.hasPrefix("⚙ ") {   // "⚙ <key> <true|false>": the AI flips one of Atticus's switches; never pause, and Safe mode only on
                         let p = line.split(separator: " ").map(String.init)
@@ -7695,6 +7795,7 @@ final class SettingsWindow: NSObject, WKScriptMessageHandler, WKNavigationDelega
         js("st.motion(\(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion))")
         var d: [String: Any] = ["prefs": Prefs.d, "mics": microphoneChoices(), "version": Updater.version, "update": Updater.status, "updateRepair": Updater.repair, "updateChecking": Updater.checking || Updater.awaitingRestart, "managedUpdates": Updater.managedByNix,
                                 "hotkeyTaken": !hotkeyRegistered, "dictateHotkeyTaken": dictateKeyOn() && !dictateHotkeyRegistered, "globeTaken": globeKeyTaken()]
+        d["voices"] = readAloudVoiceChoices(); d["listening"] = app.listeningStatus
         let routines = (Prefs.path as NSString).deletingLastPathComponent + "/routines.json"
         d["routines"] = (try? JSONSerialization.jsonObject(with:Data(contentsOf:URL(fileURLWithPath:routines)))) as? [[String:Any]] ?? []
         if let t = NSApp.applicationIconImage?.tiffRepresentation, let png = NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:]) {

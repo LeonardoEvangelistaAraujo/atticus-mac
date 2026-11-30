@@ -120,6 +120,18 @@ class CalendarTests(unittest.TestCase):
         card.assert_not_called()
         self.assertEqual(self.calls[0]['action'], 'add')
 
+    def test_conversational_add_requires_preview_before_writing(self):
+        with patch.dict(os.environ, ATTICUS_CONFIRM_CREATION='1'), patch.object(atticus,'ask_user',return_value='n') as card:
+            result = self.tool(action='add',title='Cinema',end='2026-10-19T19:00:00-07:00')
+        self.assertIn('not approved',result); self.assertEqual(self.calls,[])
+        self.assertIn('Cinema',card.call_args.args[0]['cmd'])
+        self.assertTrue((self.root/'declined').exists())
+
+    def test_approved_conversational_add_writes_exact_preview(self):
+        with patch.dict(os.environ, ATTICUS_CONFIRM_CREATION='1'), patch.object(atticus,'ask_user',return_value='y') as card:
+            self.tool(action='add',title='Cinema',end='2026-10-19T19:00:00-07:00')
+        self.assertEqual(json.loads(card.call_args.args[0]['cmd']),self.calls[0])
+
     def test_multilingual_request_has_same_tool_and_cli(self):
         # Fake the model choosing the documented tool; language interpretation stays with the model.
         for request, title in [('Mueve mi cita al viernes', 'Dentista'), ('把学习时间改到四点', '学习')]:

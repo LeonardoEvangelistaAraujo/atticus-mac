@@ -49,6 +49,21 @@ const tick = ms => new Promise(r => setTimeout(r, ms));
 
 @unittest.skipUnless(sys.platform == 'darwin', 'macOS WebKit page check')
 class SettingsPageTests(unittest.TestCase):
+    def test_installed_voice_picker_saves_choice_and_shows_listening_status(self):
+        out=self.page('''
+st.load({prefs:{hotkeyLabel:'⌃⌥Space',voice:'Samantha',wakeWord:true},
+ voices:[{id:'Samantha',name:'Samantha · English'},{id:'Luciana',name:'Luciana · Portuguese'}],
+ listening:'Listening for “Atticus”.'}); st.tab('voice');
+const voice=document.getElementById('replyvoice'), initial=voice.value;
+voice.value='Luciana';voice.dispatchEvent(new Event('change'));
+document.querySelector('[data-do=testVoice]').click();
+st.listening('Listening to you. Pause to send.');
+return {initial,selected:voice.value,names:[...voice.options].map(o=>o.value),status:document.getElementById('listeningstatus').textContent};
+''')
+        self.assertEqual(out['result'],{'initial':'Samantha','selected':'Luciana','names':['','Samantha','Luciana'],'status':'Listening to you. Pause to send.'})
+        self.assertIn({'do':'set','k':'voice','v':'Luciana'},out['posts'])
+        self.assertIn({'do':'testVoice'},out['posts'])
+
     def test_ordered_cloud_fallback_shows_both_model_settings(self):
         out = self.page('''
 st.load({prefs:{hotkeyLabel:'⌃⌥Space', client:'ollama'}}); st.tab('brain');

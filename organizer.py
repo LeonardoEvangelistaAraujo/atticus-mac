@@ -123,6 +123,18 @@ def reminder_backend(a, data):
     return json.loads(result.stdout)
 
 
+def confirm_creation(a, data, kind):
+    """Conversation models can invent details: show the exact proposed write before committing it."""
+    if os.environ.get('ATTICUS_CONFIRM_CREATION') != '1': return True
+    ask = os.environ.get('ATTICUS_ASK')
+    if not ask: return False
+    approved = a.ask_user({'q': f'Create this {kind}?', 'cmd': json.dumps(data, ensure_ascii=False)}, 110) == 'y'
+    if not approved:
+        Path(ask, 'declined').touch()
+        return False
+    return not a.STOPPING and a.wait_commit()
+
+
 def reminders(a, args):
     if not args or args == ['--help']: return REMINDERS_HELP
     try:
@@ -138,6 +150,7 @@ def reminders(a, args):
         if data.get('due'): timestamp(data['due'])
         elif 'due' in data and data['due'] != '': raise ValueError('due must be an ISO8601 string or empty to clear.')
         if action == 'add' and not data.get('title', '').strip(): raise ValueError('A title is required.')
+        if action == 'add' and not confirm_creation(a, data, 'reminder'): return 'No change made. Creation was not approved.'
         if action == 'update' and 'title' in data and not data['title'].strip(): raise ValueError('A title is required.')
         if action not in ('list', 'add'):
             if not data.get('id'): raise ValueError('An observed reminder ID is required.')

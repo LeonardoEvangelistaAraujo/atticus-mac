@@ -63,6 +63,11 @@ class OrganizerTests(unittest.TestCase):
             self.assertIn('timezone', result)
         backend.assert_not_called()
 
+    def test_conversational_reminder_creation_cannot_bypass_preview(self):
+        with patch.dict(os.environ, ATTICUS_CONFIRM_CREATION='1'), patch.object(a,'ask_user',return_value='n'), patch.object(organizer,'reminder_backend') as backend:
+            result=organizer.reminders(a,['{"action":"add","title":"Charge camera"}'])
+        backend.assert_not_called(); self.assertIn('not approved',result)
+
     def test_reminder_edits_require_approval_and_fresh_snapshot(self):
         reminder = {'id':'r','title':'Shoot','modified':'version-one'}
         data = {'action':'update','id':'r','title':'B-roll'}

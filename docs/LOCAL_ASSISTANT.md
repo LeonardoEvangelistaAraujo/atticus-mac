@@ -10,6 +10,16 @@ Atticus can talk through a question, help with Mac tasks, manage Apple Calendar 
 
 Ollama connects directly through its `/api/chat` endpoint. Claude Code is not required for local conversations or helper actions. A model with vision capability is needed for questions about images; text-only models can read accessible window text.
 
+## Voices and hands-free conversation
+
+Open **Settings → Voice & Sound → Assistant voice** to choose an installed macOS voice. **Automatic** follows the system voice policy; **Test voice** previews the selection. More voices can be downloaded through macOS speech accessibility settings; relaunch Atticus after downloading them.
+
+Enable **Wake word**, say “Atticus,” wait for the listening cue, then ask your question. Wake-word listening uses the newer on-device SpeechAnalyzer on supported Macs, avoiding the older recognizer's “Siri and Dictation are disabled” failure. The older recognizer remains a fallback on unsupported hardware. **Listening status** shows whether listening is active, paused, preparing, or unavailable.
+
+With wake word enabled, voice conversations started through either the wake word or the shortcut reopen listening after replies. Pause to send each message. Listening waits while Atticus speaks or works to avoid transcribing its own answer. Close the box to end the conversation; wake-word detection stays enabled. Speech and microphone access still require macOS permission.
+
+New calendar events and reminders proposed by the conversational assistant show an exact confirmation preview before being saved. In hands-free mode, say **Yes** to create the displayed item or **No** to cancel. Ambiguous replies keep the preview pending. This prevents a small local model from silently creating events with invented dates or titles. Clarification questions include a local response-format example, and one malformed local reply is repaired before escalating to a cloud provider.
+
 ## Optional cloud help
 
 **Cloud escalation** starts off. Select **Claude**, **Codex**, **Codex → Claude**, or **Claude → Codex**. Ollama always starts the conversation. If a model requests help or fails (including a missing CLI, sign-in problem, or empty response), the next selected service continues from the same conversation and action receipts. Each service is tried at most once in the chain, and a successful answer stops escalation. Ordinary conversation and scheduling start locally, regardless of request length. This setting authorizes sending the current conversation, attached text context, and action receipts to the selected services in order. Local-only means local model inference; requests for web information still use Atticus's web search and page reader.

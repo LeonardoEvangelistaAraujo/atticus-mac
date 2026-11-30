@@ -121,7 +121,7 @@ print("long step stays reachable")
 let heard = '', clicked = '';
 const buttons = {n:{click(){clicked='n'}}, r:{click(){clicked='r'}}};
 const d = {querySelector(s){const m=s.match(/data-answer="(.)"/);return m ? buttons[m[1]] || null : null;}};
-const thread = {querySelector(s){return s.startsWith('.pk') ? null : d;}};
+const thread = {querySelector(s){return s.startsWith('.pk') || s.includes('voice-approval') ? null : d;}};
 const ask = {value:''}, $ = id => id === 'thread' ? thread : ask, status = s => {heard=s};
 const ui = {
 ''' + respond + r'''

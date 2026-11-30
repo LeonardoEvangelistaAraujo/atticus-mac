@@ -604,6 +604,22 @@ return out;
         self.assertEqual([p['pick'] for p in got['posts'] if isinstance(p, dict) and 'pick' in p],
                          ['=use a different answer'])
 
+    def test_creation_preview_accepts_only_unambiguous_spoken_confirmation(self):
+        got=self.render(r'''
+ui.listen();ui.words('create event');ui.think();
+ui.ask(['Create this calendar event?','Cinema · Tomorrow 18:00–22:00']);
+const handled=ui.respond('yes but change it to tomorrow');
+const pending=!document.querySelector('.ok').classList.contains('gone');
+ui.respond('Yes, please.');
+ui.ask(['Create this reminder?','Charge batteries · Tomorrow 09:00']);
+ui.respond('No.');
+ui.ask(['Delete this event?','Existing event']);
+const other=ui.respond('yes');
+return {handled,pending,other};
+''')
+        self.assertEqual(got['result'],{'handled':True,'pending':True,'other':False})
+        self.assertEqual([p['allow'] for p in got['posts'] if isinstance(p,dict) and 'allow' in p],[True,False])
+
     def test_talking_over_a_picker_hides_it_and_cancel_brings_it_back(self):
         got = self.render(r'''
 ui.listen(); ui.words('choose'); ui.think();

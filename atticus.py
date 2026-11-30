@@ -5109,7 +5109,7 @@ def checkpoint(**values):
     if not TURN: return
     TURN.update(values)
     keys = ['id', 'pid', 'status', 'step_times', 'confirmed', 'model', 'escalated', 'escalate_why', 'attempt_usd', 'attempt_usage',
-            'first_answer_secs', 'done_secs', 'handoff_secs', 'handoff_ids', 'outcome', 'first_token_secs', 'first_voice_secs', 'draw_step_secs']
+            'first_answer_secs', 'done_secs', 'handoff_secs', 'handoff_ids', 'outcome', 'first_token_secs', 'first_voice_secs', 'draw_step_secs', 'provider_errors']
     if not TURN.get('_checkpointed'):
         keys += ['at', 'task', 'live', 'cursor', 'started']
         TURN['_checkpointed'] = True
@@ -8795,6 +8795,10 @@ def calendar_tool(args):
         if action == 'add':
             if not isinstance(data.get('title'), str) or not data['title'].strip(): raise ValueError('A title is required.')
             if date(data['end']) <= date(data['start']): raise ValueError('End must follow start.')
+            if os.environ.get('ATTICUS_CONFIRM_CREATION') == '1':
+                import organizer
+                if not organizer.confirm_creation(sys.modules[__name__], data, 'calendar event'):
+                    return 'No change made. Creation was not approved.'
         else:
             if date(data['to']) <= date(data['from']): raise ValueError('Range end must follow start.')
         if action == 'move':
