@@ -55,6 +55,12 @@ Read the target and verify each change. Do not focus an app unless asked. Never 
 """
 
 
+def fallback_providers(value):
+    """An ordered, finite cloud chain; existing single-provider settings keep their meaning."""
+    return {'claude': ['claude'], 'codex': ['codex'],
+            'codex-claude': ['codex', 'claude'], 'claude-codex': ['claude', 'codex']}.get(value, []).copy()
+
+
 def ollama_base(a):
     base = str(a.pref('ollamaBase', 'http://localhost:11434')).strip().rstrip('/')
     url = urllib.parse.urlparse(base)
@@ -79,7 +85,8 @@ def plan(a):
         model = a.pref('ollamaModel', 'qwen3:4b-instruct')
         if model not in names:
             return {'ok': False, 'need': '', 'client': provider, 'text': f'Ollama model {model} is not installed. Choose an installed model in Settings.'}
-        return {'ok': True, 'need': '', 'client': provider, 'text': f'Using Ollama · {model}. Cloud escalation: {a.pref("cloudFallback", "off")}.'}
+        chain = ' → '.join(name.title() for name in fallback_providers(a.pref('cloudFallback', 'off'))) or 'off'
+        return {'ok': True, 'need': '', 'client': provider, 'text': f'Using Ollama · {model}. Cloud escalation: {chain}.'}
     except (OSError, ValueError, TypeError) as error:
         return {'ok': False, 'need': '', 'client': provider, 'text': f'Ollama is unavailable. Start Ollama and check its address in Settings. {str(error)[:120]}'}
 
@@ -206,8 +213,7 @@ def run(a, task, shots=(), request=None):
         messages[-1]['images'] = [base64.b64encode(Path(path).read_bytes()).decode() for path, _ in shots if Path(path).is_file()]
     elif shots:
         messages[0]['content'] += '\nScreen images are unavailable to this model. Use accessible window text, or explain that a vision-capable Ollama model is needed for image-only questions.'
-    fallback = a.pref('cloudFallback', 'off') if provider == 'ollama' else 'off'
-    if fallback not in ('claude', 'codex'): fallback = 'off'
+    fallbacks = fallback_providers(a.pref('cloudFallback', 'off')) if provider == 'ollama' else []
     ask = os.environ.get('ATTICUS_ASK')
     if not ask:
         ask = tempfile.mkdtemp(prefix='atticus-ask-')
@@ -224,32 +230,32 @@ def run(a, task, shots=(), request=None):
             a.run.provider = provider
             a.run.actual_model = (a.pref('ollamaModel', 'qwen3:4b-instruct') if provider == 'ollama' else a.pref('codexModel', '') or 'codex' if provider == 'codex' else a.pref('fallbackClaudeModel', 'sonnet'))
             result = ollama_turn(a, messages) if provider == 'ollama' else cloud_turn(a, provider, messages)
+            if result['kind'] == 'answer' and not result['text'].strip():
+                raise ValueError('The model returned an empty answer.')
         except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
-            if fallback != 'off' and provider == 'ollama':
-                provider = fallback
+            if fallbacks:
+                previous, provider = provider, fallbacks.pop(0)
                 a.run.escalated = True
-                a.say('▸', f'Ollama could not finish. Continuing with {provider.title()}')
+                a.say('▸', f'{previous.title()} could not finish. Continuing with {provider.title()}')
                 # Never carry image base64 into a text-only CLI prompt. Tools may inspect accessible window text.
                 messages = [{k: v for k, v in m.items() if k != 'images'} for m in messages]
-                messages.append({'role': 'user', 'content': 'Local model failed. Continue from observed tool receipts; inspect before retrying any change.'})
+                messages.append({'role': 'user', 'content': f'{previous.title()} failed. Continue from observed tool receipts; inspect before retrying any change.'})
                 continue
             a.run.why, a.run.error = 'unavailable', str(error)[:300]
             return f'{provider.title()} could not finish: {a.run.error}', None if provider != 'ollama' else 0, steps
         messages.append({'role': 'assistant', 'content': json.dumps(result, ensure_ascii=False)})
         if result['kind'] == 'escalate':
-            if provider == 'ollama' and fallback != 'off':
-                provider = fallback
+            if fallbacks:
+                provider = fallbacks.pop(0)
                 a.run.escalated = True
                 a.say('▸', f'Using {provider.title()} for this request')
                 messages = [{k: v for k, v in m.items() if k != 'images'} for m in messages]
-                messages.append({'role': 'user', 'content': 'You are the stronger model. Complete the request using observed receipts; do not escalate again.'})
+                messages.append({'role': 'user', 'content': 'Continue the request using observed receipts; inspect before repeating changes. ' +
+                                 ('Another configured provider is available if you still need to escalate.' if fallbacks else 'You are the last configured provider; explain any remaining limitation rather than escalating again.')})
                 continue
             a.run.why = 'needs_stronger_model'
             return result['text'] + (' Enable Claude or Codex escalation in Settings → Intelligence to continue.' if provider == 'ollama' else ''), 0 if provider == 'ollama' else None, steps
         if result['kind'] == 'answer':
-            if not result['text'].strip():
-                a.run.why = 'no_reply'
-                return 'The model returned an empty answer. Please try again.', 0, steps
             a.run.ok = True
             a.run.cmds = list(a.run.ran)
             return result['text'], 0 if provider == 'ollama' else None, steps

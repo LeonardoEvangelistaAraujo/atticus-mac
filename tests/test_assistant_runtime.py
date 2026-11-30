@@ -73,6 +73,61 @@ class AssistantRuntimeTests(unittest.TestCase):
                 a.run('hello', request='hello')
             self.assertEqual(cloud.call_count, int(fallback == 'claude'))
 
+    def test_codex_failure_continues_with_claude_and_keeps_tool_receipts(self):
+        self.prefs['cloudFallback'] = 'codex-claude'
+        seen = []
+        write = response('tool', 'Saving', ['--projects', '{"action":"create","title":"Film"}'])
+        def cloud(host, provider, messages):
+            seen.append((provider, copy.deepcopy(messages)))
+            if provider == 'codex': raise ValueError('Codex is unavailable')
+            return write if len(seen) == 2 else response(text='Saved your film project.')
+        with patch.object(runtime, 'ollama_turn', side_effect=[write, response('escalate', 'Need help')]), \
+             patch.object(runtime, 'cloud_turn', side_effect=cloud), \
+             patch.object(a, 'do_action', return_value=('{"project":{"id":"saved-project"}}', False)) as act:
+            reply, cost, _ = a.run('Save my film project', request='Save my film project')
+        self.assertEqual([provider for provider, _ in seen], ['codex', 'claude', 'claude'])
+        self.assertIn('saved-project', json.dumps(seen[1][1]))
+        act.assert_called_once()
+        self.assertEqual(reply, 'Saved your film project.'); self.assertIsNone(cost)
+        self.assertEqual(a.run.provider, 'claude'); self.assertTrue(a.run.ok)
+
+    def test_both_cloud_orders_continue_on_explicit_escalation(self):
+        for chain, expected in [('codex-claude', ['codex','claude']), ('claude-codex', ['claude','codex'])]:
+            self.prefs['cloudFallback'] = chain
+            with self.subTest(chain=chain), patch.object(runtime, 'ollama_turn', return_value=response('escalate','Need help')), \
+                 patch.object(runtime, 'cloud_turn', side_effect=[response('escalate','Need more help'), response(text='Finished')]) as cloud:
+                self.assertEqual(a.run('hard task', request='hard task')[0], 'Finished')
+            self.assertEqual([call.args[1] for call in cloud.call_args_list], expected)
+
+    def test_codex_success_does_not_contact_claude(self):
+        self.prefs['cloudFallback'] = 'codex-claude'
+        with patch.object(runtime, 'ollama_turn', side_effect=OSError('offline')), patch.object(runtime, 'cloud_turn', return_value=response()) as cloud:
+            a.run('hello', request='hello')
+        self.assertEqual([call.args[1] for call in cloud.call_args_list], ['codex'])
+
+    def test_chain_stops_after_all_providers_fail(self):
+        self.prefs['cloudFallback'] = 'codex-claude'
+        with patch.object(runtime, 'ollama_turn', side_effect=OSError('offline')) as local, patch.object(runtime, 'cloud_turn', side_effect=ValueError('not signed in')) as cloud:
+            reply, _, _ = a.run('hello', request='hello')
+        local.assert_called_once()
+        self.assertEqual([call.args[1] for call in cloud.call_args_list], ['codex','claude'])
+        self.assertIn('Claude could not finish', reply); self.assertFalse(a.run.ok)
+
+    def test_empty_cloud_response_tries_next_provider(self):
+        self.prefs['cloudFallback'] = 'codex-claude'
+        with patch.object(runtime, 'ollama_turn', return_value=response('escalate','Need help')), patch.object(runtime, 'cloud_turn', side_effect=[response(text=''), response(text='Finished')]) as cloud:
+            self.assertEqual(a.run('hello', request='hello')[0], 'Finished')
+        self.assertEqual([call.args[1] for call in cloud.call_args_list], ['codex','claude'])
+
+    def test_cancelling_during_codex_failure_does_not_contact_claude(self):
+        self.prefs['cloudFallback'] = 'codex-claude'
+        def cloud(*args):
+            commit.return_value = False
+            raise ValueError('Codex stopped')
+        with patch.object(runtime, 'ollama_turn', return_value=response('escalate','Need help')), patch.object(a,'wait_commit',return_value=True) as commit, patch.object(runtime, 'cloud_turn', side_effect=cloud) as remote:
+            a.run('hello', request='hello')
+        remote.assert_called_once(); self.assertEqual(a.run.why, 'cancelled')
+
     def test_unsupported_shell_never_executes(self):
         with patch.object(runtime, 'ollama_turn', side_effect=[response('tool', 'Trying', ['bash', '-c', 'rm -rf /']), response(text='I cannot do that.')]), patch.object(a, 'do_action') as act:
             a.run('task', request='task')

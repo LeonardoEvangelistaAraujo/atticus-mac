@@ -440,7 +440,7 @@
       <div class="group">
         <div class="row"><div class="t"><b><label for="ollamaBase">Ollama address</label></b><span>Runs directly through Ollama.</span></div><input class="field" id="ollamaBase" placeholder="http://localhost:11434" spellcheck="false"></div>
         <div class="row"><div class="t"><b><label for="ollamaModel">Local model</label></b><span id="ollamanote" role="status" aria-live="polite">Choose an installed model. Screen images need a vision model.</span></div><input class="field" id="ollamaModel" list="ollamamodels" placeholder="qwen3:4b-instruct" spellcheck="false"><datalist id="ollamamodels"></datalist></div>
-        <div class="row"><div class="t"><b><label for="cloudFallback">Cloud escalation</label></b><span>When needed, sends conversation and tool results to the chosen cloud service.</span></div><select id="cloudFallback" data-k="cloudFallback"><option value="off">Off · local only</option><option value="claude">Claude</option><option value="codex">Codex</option></select></div>
+        <div class="row"><div class="t"><b><label for="cloudFallback">Cloud escalation</label></b><span>When needed, sends conversation and tool results to the selected services in order.</span></div><select id="cloudFallback" data-k="cloudFallback"><option value="off">Off · local only</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="codex-claude">Codex → Claude</option><option value="claude-codex">Claude → Codex</option></select></div>
       </div>
     </div>
     <div id="cloudsettings" hidden>
@@ -920,9 +920,9 @@
     SERVER.forEach(k => { if (document.activeElement !== $(k)) $(k).value = P[k] || ''; });
     $('agentServerModel').hidden = !P.apiBase || other;
     $('ollamasettings').hidden = !ollama;
-    $('cloudsettings').hidden = !(codex || ollama && ['claude', 'codex'].includes(P.cloudFallback));
-    $('codexmodelrow').hidden = !(codex || ollama && P.cloudFallback === 'codex');
-    $('fallbackclauderow').hidden = !(ollama && P.cloudFallback === 'claude');
+    $('cloudsettings').hidden = !(codex || ollama && ['claude', 'codex', 'codex-claude', 'claude-codex'].includes(P.cloudFallback));
+    $('codexmodelrow').hidden = !(codex || ollama && ['codex', 'codex-claude', 'claude-codex'].includes(P.cloudFallback));
+    $('fallbackclauderow').hidden = !(ollama && ['claude', 'codex-claude', 'claude-codex'].includes(P.cloudFallback));
     ASSISTANT_FIELDS.forEach(k => { if (document.activeElement !== $(k)) $(k).value = P[k] || ''; });
     $('brainlede').textContent = ollama ? 'Converse and get things done with your local Ollama models.' : codex ? 'Atticus thinks with Codex, using your CLI sign-in.' : devin ? 'Atticus thinks with Devin, on your Devin plan.' : pi ? 'Atticus thinks with the provider and model selected in Pi.'
       : P.apiBase ? 'Atticus thinks with the model on your custom server.' : 'Atticus thinks with Claude, on your Claude plan.';

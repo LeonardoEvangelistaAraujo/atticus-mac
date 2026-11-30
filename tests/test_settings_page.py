@@ -49,6 +49,19 @@ const tick = ms => new Promise(r => setTimeout(r, ms));
 
 @unittest.skipUnless(sys.platform == 'darwin', 'macOS WebKit page check')
 class SettingsPageTests(unittest.TestCase):
+    def test_ordered_cloud_fallback_shows_both_model_settings(self):
+        out = self.page('''
+st.load({prefs:{hotkeyLabel:'⌃⌥Space', client:'ollama'}}); st.tab('brain');
+const select = document.getElementById('cloudFallback');
+return ['codex-claude','claude-codex'].map(value => {
+  select.value = value; select.dispatchEvent(new Event('change'));
+  return [select.value, !document.getElementById('cloudsettings').hidden,
+    !document.getElementById('codexmodelrow').hidden, !document.getElementById('fallbackclauderow').hidden];
+});
+''')
+        self.assertEqual(out['result'], [['codex-claude',True,True,True],['claude-codex',True,True,True]])
+        self.assertIn({'do':'set','k':'cloudFallback','v':'codex-claude'}, out['posts'])
+
     def test_local_assistant_settings_show_only_selected_cloud_options(self):
         out = self.page('''
 st.load({prefs:{hotkeyLabel:'⌃⌥Space', client:'ollama'}}); st.tab('brain');
