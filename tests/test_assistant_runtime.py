@@ -31,6 +31,12 @@ class AssistantRuntimeTests(unittest.TestCase):
         self.assertIn('hello', local.call_args.args[1][-2]['content'])
         self.assertTrue(a.run.ok)
 
+    def test_portuguese_speech_selection_sets_response_language(self):
+        self.prefs['speechLanguage']='pt-BR'
+        with patch.object(runtime,'ollama_turn',return_value=response(text='Sim, posso ajudar.')) as local:
+            a.run('Olá',request='Olá')
+        self.assertIn('Brazilian Portuguese',local.call_args.args[1][0]['content'])
+
     def test_invalid_local_response_is_repaired_before_using_cloud(self):
         self.prefs['cloudFallback'] = 'codex-claude'
         with patch.object(runtime, 'ollama_turn', side_effect=[ValueError('Invalid args'), response(text='What time should it start?')]) as local, patch.object(runtime, 'cloud_turn') as cloud:

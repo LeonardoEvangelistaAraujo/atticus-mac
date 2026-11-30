@@ -49,6 +49,16 @@ const tick = ms => new Promise(r => setTimeout(r, ms));
 
 @unittest.skipUnless(sys.platform == 'darwin', 'macOS WebKit page check')
 class SettingsPageTests(unittest.TestCase):
+    def test_portuguese_speech_language_is_independent_of_interface(self):
+        out=self.page('''
+st.load({prefs:{hotkeyLabel:'⌃⌥Space',uiLanguage:'en',speechLanguage:'pt-BR'}});st.tab('voice');
+const select=document.getElementById('speechlanguage'), before=select.value;
+select.value='pt-PT';select.dispatchEvent(new Event('change'));
+return {before,after:select.value,interface:document.querySelector('[data-k=uiLanguage]').value};
+''')
+        self.assertEqual(out['result'],{'before':'pt-BR','after':'pt-PT','interface':'en'})
+        self.assertIn({'do':'set','k':'speechLanguage','v':'pt-PT'},out['posts'])
+
     def test_installed_voice_picker_saves_choice_and_shows_listening_status(self):
         out=self.page('''
 st.load({prefs:{hotkeyLabel:'⌃⌥Space',voice:'Samantha',wakeWord:true},

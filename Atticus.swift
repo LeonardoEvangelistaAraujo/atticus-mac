@@ -188,7 +188,7 @@ enum Prefs {
     static let defaults: [String: Any] = ["hotkeyCode": 49, "hotkeyMods": controlKey | optionKey, "hotkeyLabel": "⌃⌥Space", "login": true, "paused": false, "corner": "top-left", "linger": "normal",
         "soundStart": "Pop", "soundRelease": "Bottle", "soundDone": "Glass", "soundStop": "Tink", "volume": 0.16, "client": "ollama", "model": "haiku", "instant": true,
         "ollamaBase": "http://localhost:11434", "ollamaModel": "qwen3:4b-instruct", "cloudFallback": "off", "codexModel": "", "fallbackClaudeModel": "sonnet", "conversationStyle": "natural",
-        "wakeWord": false, "wakeWordName": "Atticus", "microphone": "automatic", "quietAudio": false, "quietLevel": 0.18, "agentModel": "sonnet", "drawModel": "sonnet", "agentUserTools": true, "fixSetup": false,
+        "wakeWord": false, "wakeWordName": "Atticus", "microphone": "automatic", "speechLanguage": "interface", "quietAudio": false, "quietLevel": 0.18, "agentModel": "sonnet", "drawModel": "sonnet", "agentUserTools": true, "fixSetup": false,
         "modelSuggestions": true,
         "meetingStyle": "Direct", "meetingCustom": "", "meetingStyles": [
             ["name": "Direct", "text": "Lead with the answer in plain words. No hedging or filler."],
@@ -234,6 +234,10 @@ enum Prefs {
     }
     static func bool(_ k: String) -> Bool { d[k] as? Bool ?? false }
     static func str(_ k: String) -> String { d[k] as? String ?? "" }
+    static var speechLanguage: String {
+        let selected = str("speechLanguage")
+        return selected.isEmpty || selected == "interface" ? (str("uiLanguage") == "auto" ? "en" : uiLanguage) : selected
+    }
     static var uiLanguage: String { resolveUILanguage(str("uiLanguage")) }
     static func resolveUILanguage(_ choice: String) -> String {
         let language = choice == "auto" ? (Locale.preferredLanguages.first ?? "en") : choice
@@ -243,10 +247,12 @@ enum Prefs {
     static func num(_ k: String) -> Double { (d[k] as? NSNumber)?.doubleValue ?? 0 }
 }
 
-// Only an explicit language choice and the engine's own supported list can opt into non-English speech.
-func supportedSpeechLocale(_ locales: [Locale], language: String = Prefs.str("uiLanguage") == "auto" ? "en" : Prefs.uiLanguage) -> Locale {
-    guard language != "en", let locale = locales.first(where: { $0.language.languageCode?.identifier == language }) else { return Locale(identifier: "en-US") }
-    return locale
+// Speech language is independent of the interface. Prefer exact regional variants, then the engine's supported base language.
+func supportedSpeechLocale(_ locales: [Locale], language: String = Prefs.speechLanguage) -> Locale {
+    if language == "en" { return Locale(identifier: "en-US") }
+    let requested = Locale(identifier: language)
+    if let exact = locales.first(where: { $0.identifier(.bcp47) == requested.identifier(.bcp47) }) { return exact }
+    return locales.first { $0.language.languageCode?.identifier == requested.language.languageCode?.identifier } ?? Locale(identifier: "en-US")
 }
 
 // Some Macs on macOS 26 can't run SpeechTranscriber at all (no languages, or not available): DictationTranscriber stands in there.
@@ -3942,8 +3948,8 @@ final class App: NSObject, WKScriptMessageHandler {
         Whisper.shared.stop()
         guard !preparingSpeech else { return }
         preparingSpeech = true
-        let choice = Prefs.str("uiLanguage"), model = Prefs.str("speechModel")
-        let language = choice == "auto" ? "en" : Prefs.uiLanguage
+        let choice = Prefs.speechLanguage, model = Prefs.str("speechModel")
+        let language = choice
         Task { [weak self] in
             var locales = await SpeechTranscriber.supportedLocales
             let dictation = !speechTranscriberServes(supportedSpeechLocale(locales, language: language), available: SpeechTranscriber.isAvailable,
@@ -3964,7 +3970,7 @@ final class App: NSObject, WKScriptMessageHandler {
             let f = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [m])
             await MainActor.run {
                 self.speechLocales[model] = locales; self.speechFormat = f; self.preparingSpeech = false
-                if choice != Prefs.str("uiLanguage") || model != Prefs.str("speechModel") { self.prepareSpeech() }
+                if choice != Prefs.speechLanguage || model != Prefs.str("speechModel") { self.prepareSpeech() }
             }
         }
     }
@@ -8037,6 +8043,7 @@ final class SettingsWindow: NSObject, WKScriptMessageHandler, WKNavigationDelega
             callJS(onboarding.web, "i18n.setLanguage", [Prefs.uiLanguage])
         }
         if k == "speechModel" { app.prepareSpeech() }
+        if k == "speechLanguage" { app.stopWake(); app.prepareSpeech(); app.unwarm() }
         if k == "whisperModel" { Whisper.shared.restart(); send("whisper", Whisper.shared.status()) }
         if k == "improve" { Prefs.set("improveAsked", true) }   // any answer, here or in setup or the card, is the answer
         if k == "speak" { app.unwarm(); if v as? Bool == false { app.shush() } }

@@ -6786,6 +6786,8 @@ def system_prompt(risky, model=None):
     """The Atticus system prompt: the shared helpers and reply protocol, plus this client's risky-action rule.
     model: the Claude model of a main ask. Sonnet or Opus draws inline; Haiku keeps quick asks small (Balanced hands drawing on, Cheapest keeps the tool)."""
     system = SYSTEM.replace('NEVER_RISKY', risky)
+    if pref('speechLanguage', 'interface') in ('pt-BR', 'pt-PT'):
+        system += '\nReply in Portuguese unless the user asks for another language.\n'
     if pref('conversationStyle', 'natural') == 'natural':
         system = system.replace('Final: answer first; ≤3 short sentences, more if asked; verified tasks 1 sentence.',
                                 'Final: answer naturally in the user\'s language; follow earlier turns, give useful detail; verified tasks 1 sentence.')

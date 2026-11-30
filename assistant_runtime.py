@@ -207,6 +207,8 @@ def run(a, task, shots=(), request=None):
     allowed = set(a.DO_FLAGS) - {'--look'}  # this protocol has text observations; initial vision images are attached below
     system = PROTOCOL + '\nAvailable helpers: ' + ', '.join(sorted(allowed))
     system += '\nCurrent local date and time: ' + datetime.now().astimezone().isoformat()
+    if a.pref('speechLanguage', 'interface') in ('pt-BR', 'pt-PT'):
+        system += '\nThe selected spoken language is Portuguese. Reply in ' + ('Brazilian' if a.pref('speechLanguage', '') == 'pt-BR' else 'European') + ' Portuguese unless the user asks for another language.'
     if a.pref('conversationStyle', 'natural') == 'brief': system += '\nKeep final answers to three short sentences unless asked for more detail.'
     system += '\n' + a.CALENDAR_HELP + '\n' + REMINDERS_HELP + '\n' + PROJECTS_HELP
     system += protocol_examples()

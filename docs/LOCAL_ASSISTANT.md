@@ -14,6 +14,8 @@ Ollama connects directly through its `/api/chat` endpoint. Claude Code is not re
 
 Open **Settings → Voice & Sound → Assistant voice** to choose an installed macOS voice. **Automatic** follows the system voice policy; **Test voice** previews the selection. More voices can be downloaded through macOS speech accessibility settings; relaunch Atticus after downloading them.
 
+**Speech language** is separate from the interface language. Choose **Português (Brasil)** or **Português (Portugal)** for speech, dictation, and on-device wake-word recognition. The appropriate Apple speech model downloads on first use. For Brazilian Portuguese responses, choose an installed Brazilian voice such as **Luciana (Portuguese (Brazil))**. The assistant prefers Portuguese answers when a Portuguese speech language is selected; you can still request another response language.
+
 Enable **Wake word**, say “Atticus,” wait for the listening cue, then ask your question. Wake-word listening uses the newer on-device SpeechAnalyzer on supported Macs, avoiding the older recognizer's “Siri and Dictation are disabled” failure. The older recognizer remains a fallback on unsupported hardware. **Listening status** shows whether listening is active, paused, preparing, or unavailable.
 
 With wake word enabled, voice conversations started through either the wake word or the shortcut reopen listening after replies. Pause to send each message. Listening waits while Atticus speaks or works to avoid transcribing its own answer. Close the box to end the conversation; wake-word detection stays enabled. Speech and microphone access still require macOS permission.
