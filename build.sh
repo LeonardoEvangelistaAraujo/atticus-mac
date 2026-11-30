@@ -23,6 +23,7 @@ FAILURE=64   # package
 APP="$STAGE/Atticus.app"   # stage resources and signing before replacing the installed app
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/ui"
 cp atticus.py "$APP/Contents/Resources/"
+cp assistant_runtime.py organizer.py "$APP/Contents/Resources/"
 cp ui/*.html ui/*.js ui/*.css "$APP/Contents/Resources/ui/"
 cp ui/AppIcon.icns "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<P
@@ -42,6 +43,7 @@ cat > "$APP/Contents/Info.plist" <<P
 <key>NSMicrophoneUsageDescription</key><string>Atticus listens when you use its shortcut or microphone button.</string>
 <key>NSAppleEventsUsageDescription</key><string>Atticus controls apps like Finder, Chrome and Music when you ask it to.</string>
 <key>NSCalendarsFullAccessUsageDescription</key><string>Atticus reads your calendar, adds events you request, and asks before moving or deleting existing events. Calendar details are sent to your chosen AI model.</string>
+<key>NSRemindersFullAccessUsageDescription</key><string>Atticus reads and creates reminders you request, and asks before changing existing reminders. Reminder details are sent to your chosen AI model.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Atticus turns your words into text on this Mac.</string>
 </dict></plist>
 P

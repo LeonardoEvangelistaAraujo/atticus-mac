@@ -432,7 +432,23 @@
     <h1>Intelligence</h1>
     <p class="lede" id="brainlede">Atticus thinks with Claude, on your Claude plan.</p>
     <div class="group">
-      <div class="row"><div class="t"><b>AI provider</b><span id="clientwhy"></span></div><div class="seg" data-k="client"><button data-v="claude">Claude</button><button data-v="devin">Devin</button><button data-v="pi">Pi</button></div></div>
+      <div class="row"><div class="t"><b>AI provider</b><span id="clientwhy"></span></div><div class="seg" data-k="client"><button data-v="ollama">Ollama</button><button data-v="claude">Claude</button><button data-v="codex">Codex</button><button data-v="devin">Devin</button><button data-v="pi">Pi</button></div></div>
+      <div class="row"><div class="t"><b>Conversation</b><span>Natural replies keep more context for follow-ups.</span></div><div class="seg" data-k="conversationStyle"><button data-v="natural">Natural</button><button data-v="brief">Brief</button></div></div>
+    </div>
+    <div id="ollamasettings" hidden>
+      <h3>Local assistant</h3>
+      <div class="group">
+        <div class="row"><div class="t"><b><label for="ollamaBase">Ollama address</label></b><span>Runs directly through Ollama.</span></div><input class="field" id="ollamaBase" placeholder="http://localhost:11434" spellcheck="false"></div>
+        <div class="row"><div class="t"><b><label for="ollamaModel">Local model</label></b><span id="ollamanote" role="status" aria-live="polite">Choose an installed model. Screen images need a vision model.</span></div><input class="field" id="ollamaModel" list="ollamamodels" placeholder="qwen3:4b-instruct" spellcheck="false"><datalist id="ollamamodels"></datalist></div>
+        <div class="row"><div class="t"><b><label for="cloudFallback">Cloud escalation</label></b><span>When needed, sends conversation and tool results to the chosen cloud service.</span></div><select id="cloudFallback" data-k="cloudFallback"><option value="off">Off · local only</option><option value="claude">Claude</option><option value="codex">Codex</option></select></div>
+      </div>
+    </div>
+    <div id="cloudsettings" hidden>
+      <h3>Cloud assistant</h3>
+      <div class="group">
+        <div class="row" id="codexmodelrow"><div class="t"><b><label for="codexModel">Codex model</label></b><span>Uses your Codex CLI sign-in. Empty uses its default model.</span></div><input class="field" id="codexModel" placeholder="Codex default" spellcheck="false"></div>
+        <div class="row" id="fallbackclauderow"><div class="t"><b>Claude escalation model</b><span>Uses your Claude Code sign-in.</span></div><div class="seg" data-k="fallbackClaudeModel"><button data-v="sonnet">Sonnet</button><button data-v="opus">Opus</button></div></div>
+      </div>
     </div>
     <h3 id="modelsheading">Models</h3>
     <div class="group" id="models">
@@ -863,7 +879,7 @@
     $('wtext').closest('.row').hidden = P.speechModel !== 'whisper' || !!(W && !W.installing && !dl && !W.error && W.server && m?.have);   // ready: nothing to say or do
   }
   function paint() {
-    const devin = P.client === 'devin', pi = P.client === 'pi', other = devin || pi;
+    const devin = P.client === 'devin', pi = P.client === 'pi', ollama = P.client === 'ollama', codex = P.client === 'codex', other = devin || pi || ollama || codex;
     if (!P.routing) P.routing = P.model && P.model !== 'haiku' ? 'capable' : P.escalate === false || P.escalateAuto === false ? 'cheapest' : 'balanced';
     if (!recording) showCaps(P.hotkeyLabel);
     $('reset').style.display = P.hotkeyLabel === '⌃⌥Space' ? 'none' : '';
@@ -903,9 +919,14 @@
     }[P.routing] || 'Haiku for quick asks; work model otherwise.';
     SERVER.forEach(k => { if (document.activeElement !== $(k)) $(k).value = P[k] || ''; });
     $('agentServerModel').hidden = !P.apiBase || other;
-    $('brainlede').textContent = devin ? 'Atticus thinks with Devin, on your Devin plan.' : pi ? 'Atticus thinks with the provider and model selected in Pi.'
+    $('ollamasettings').hidden = !ollama;
+    $('cloudsettings').hidden = !(codex || ollama && ['claude', 'codex'].includes(P.cloudFallback));
+    $('codexmodelrow').hidden = !(codex || ollama && P.cloudFallback === 'codex');
+    $('fallbackclauderow').hidden = !(ollama && P.cloudFallback === 'claude');
+    ASSISTANT_FIELDS.forEach(k => { if (document.activeElement !== $(k)) $(k).value = P[k] || ''; });
+    $('brainlede').textContent = ollama ? 'Converse and get things done with your local Ollama models.' : codex ? 'Atticus thinks with Codex, using your CLI sign-in.' : devin ? 'Atticus thinks with Devin, on your Devin plan.' : pi ? 'Atticus thinks with the provider and model selected in Pi.'
       : P.apiBase ? 'Atticus thinks with the model on your custom server.' : 'Atticus thinks with Claude, on your Claude plan.';
-    $('clientwhy').textContent = devin ? 'Your Devin plan, through the Devin CLI.'
+    $('clientwhy').textContent = ollama ? 'Local by default. Choose optional cloud escalation below.' : codex ? 'Sign in first with codex login in Terminal.' : devin ? 'Your Devin plan, through the Devin CLI.'
       : pi ? 'The provider and model set in the Pi CLI, including local models.'
       : P.apiBase ? 'Uses your server below.' : 'Your Claude Pro or Max plan, through Claude Code.';
     ['routing', 'drawModel', 'modelSuggestions'].forEach(k => document.querySelector(`[data-k=${k}]`).closest('.row').hidden = other || !!P.apiBase);   // Claude's own models
@@ -914,7 +935,7 @@
     $('modelsheading').hidden = $('models').hidden = other || !!P.apiBase;
     $('serverheading').hidden = $('server').hidden = other;   // only Claude Code talks to a custom server; Pi and Devin use their own CLI's provider
     $('agentsettings').hidden = other;
-    $('planname').textContent = devin ? 'Devin' : pi ? 'Pi' : 'Claude';
+    $('planname').textContent = ollama ? 'Ollama' : codex ? 'Codex' : devin ? 'Devin' : pi ? 'Pi' : 'Claude';
     $('safenote').textContent = devin ? 'Every Devin command waits for approval. File-edit, MCP and subagent tools stay off.'
       : pi ? 'Every Pi command waits for approval. File-edit and MCP tools stay off.'
       : 'Risky actions need approval. Background agents use a scratch folder.';
@@ -1056,6 +1077,9 @@
   $('aiAdd').onclick = () => { $('aiAdd').disabled = true; post({do:'aiImportAdd'}); };
   const CATEGORY = Object.fromEntries(PROFILE.map(([key, title]) => [key, title]));
   const SERVER = ['apiBase', 'apiKey', 'apiModel', 'agentApiModel'];   // Intelligence → Custom server, saved like About you
+  const ASSISTANT_FIELDS = ['ollamaBase', 'ollamaModel', 'codexModel'];
+  ASSISTANT_FIELDS.forEach(k => { const e = $(k); e.onchange = () => { set(k, e.value.trim()); if (k === 'ollamaBase') post({do:'ollamaModels'}); }; e.onkeydown = ev => { if (ev.key === 'Enter') e.blur(); }; });
+  $('ollamaModel').onfocus = () => post({do:'ollamaModels'});
   const probe = () => {   // ask the saved server for its models; st.models says whether it answered
     $('srvnote').textContent = P.apiBase ? 'Checking the server…' : 'Needs vision for screen tasks.';
     if (P.apiBase) post({ do: 'models' });
@@ -1193,6 +1217,11 @@
       else aiLine('Couldn’t start. Try again.', false, true);
     },
     motion(on){document.body.classList.toggle('reduce',on)},
+    ollamaModels(result) {
+      if (result.base !== P.ollamaBase) return;
+      $('ollamamodels').replaceChildren(...result.list.map(name => { const option = document.createElement('option'); option.value = name; return option; }));
+      $('ollamanote').textContent = result.list.length ? `${result.list.length} installed models. Screen images need a vision model.` : 'No models found. Start Ollama and check the address.';
+    },
     models(result) {   // Ignore answers from a server or credential that has since changed.
       if (result.base !== P.apiBase || result.key !== (P.apiKey || '')) return;
       const list = result.list;
@@ -1239,7 +1268,7 @@
     whisper(s) { W = s; paintWhisper(); },
     globe(on) { $('globefix').hidden = !on; },   // fn alone also fires macOS's own 🌐 action
     load(d) {
-      P = {uiLanguage: 'auto', talkMode: 'hold', dictateMode: 'verbatim', dictateHotkeyLabel: '', microphone: 'automatic', whisperModel: 'turbo', whisperLanguage: 'auto', meetingSave: true, meetingSummary: true, client: 'claude', ...d.prefs}; recording = '';
+      P = {uiLanguage: 'auto', talkMode: 'hold', dictateMode: 'verbatim', dictateHotkeyLabel: '', microphone: 'automatic', whisperModel: 'turbo', whisperLanguage: 'auto', meetingSave: true, meetingSummary: true, client: 'claude', conversationStyle:'natural', ollamaBase:'http://localhost:11434', ollamaModel:'qwen3:4b-instruct', cloudFallback:'off', fallbackClaudeModel:'sonnet', ...d.prefs}; recording = '';
       window.i18n?.setLanguage(P.uiLanguage);
       P.routines = d.routines || []; paintRoutines();
       $('shortcut').classList.remove('rec'); $('change').textContent = 'Change Shortcut'; $('dictatechange').classList.remove('rec');

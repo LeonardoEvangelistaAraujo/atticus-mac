@@ -48,6 +48,28 @@ class CalendarTests(unittest.TestCase):
             self.tool(end='2026-10-19T18:00:00-07:00')
         self.assertEqual(self.calls[-1]['end'], '2026-10-19T18:00:00-07:00')
 
+    def test_update_fields_and_time_share_fresh_approval_snapshot(self):
+        with patch.object(atticus, 'ask_user', return_value='y') as card:
+            self.tool(action='update', title='Video shoot', location='Studio', notes='Bring camera')
+        change = self.calls[-1]
+        self.assertEqual(change['title'], 'Video shoot')
+        self.assertEqual(change['location'], 'Studio')
+        self.assertEqual(change['end'], '2026-10-19T17:30:00-07:00')
+        self.assertEqual(change['event'], self.event)
+        self.assertIn('Studio', card.call_args.args[0]['cmd'])
+
+    def test_title_only_update_preserves_original_dates(self):
+        data = {k:v for k,v in self.data.items() if k != 'start'}
+        with patch.object(atticus, 'ask_user', return_value='y'):
+            atticus.calendar_tool([json.dumps({**data, 'action':'update', 'title':'Shoot'})])
+        self.assertEqual(self.calls[-1]['start'], self.event['start'])
+        self.assertEqual(self.calls[-1]['end'], self.event['end'])
+
+    def test_declined_update_never_writes(self):
+        with patch.object(atticus, 'ask_user', return_value='n'):
+            self.tool(action='update', notes='new note')
+        self.assertEqual(len(self.calls), 1)
+
     def test_ambiguous_pick_before_confirmation(self):
         self.events.append({**self.event, 'id': 'two', 'calendar': 'Work'})
         with patch.object(atticus, 'ask_user', side_effect=['1', 'y']) as card:
@@ -176,6 +198,7 @@ class EKEvent {
     var attendees: [Participant]? = [Participant(name:"Alex",url:URL(string:"mailto:alex@example.test")!)]
     var eventIdentifier: String? = "one"; var title: String? = "Fixture event"
     var startDate: Date!; var endDate: Date!; var calendar: EKCalendar! = EKCalendar()
+    var location: String?; var notes: String?
     var isAllDay = false; var lastModifiedDate: Date? = Date(timeIntervalSince1970: 100)
     var status = Status.none
     init(eventStore: EKEventStore) {}

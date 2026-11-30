@@ -261,9 +261,9 @@ class GuideTests(unittest.TestCase):
         retry.assert_not_called(); self.assertFalse(atticus.run.ok)
 
     def test_prompt_budget_against_base(self):
-        baseline = {'cheapest': '963c425d5194558013b597d21253730267aba9b3db2ffc56c24d3ab8f75a9f1e',
-                    'balanced': 'f2e62b355bca6e999c0f3ed34ad435af2a1f1e2232324c19ca215c988314f845'}
-        # the one charts line; the rest is the a3e1175 prompt with one same-length handoff phrase: "unwatched look-act loops" (Nov 18),
+        baseline = {'cheapest': 'ed31b5244fd71d0ab4c8046f15f7d92c4c2a75c3d4347415ff32aa86b3630536',
+                    'balanced': '2a0a134a94e4c56f432342a4603e1cfe0dedb9dfcd88cee2057fe1b204e9d264'}
+        # Fork baseline: natural conversation and reminder/project helpers; the one charts line; the rest is the a3e1175 prompt with one same-length handoff phrase: "unwatched look-act loops" (Nov 18),
         # the helper path named once, its flags bare after it (Nov 20), same-length memory/workflow learning guards (Nov 26),
         # and a corrected fact replacing the fact, not a rule (+12 chars, Nov 26)
         graphs = next(l for l in atticus.SYSTEM.splitlines() if l.startswith('Graphs: ')) + '\n'

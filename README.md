@@ -45,8 +45,10 @@ Works on photos, pages, code, anything you can see.
 
 ## Install
 
+This fork adds direct Ollama conversations, optional Claude/Codex escalation, native reminders, expanded calendar editing, and saved video production plans. See the [local assistant guide](docs/LOCAL_ASSISTANT.md) for setup and examples. To build this fork, clone this repository and run `./build.sh`.
+
 ```
-curl -fsSL https://raw.githubusercontent.com/SaarthurR/atticus-mac/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/LeonardoEvangelistaAraujo/atticus-mac/main/install.sh | bash
 ```
 
 Needs **macOS 26** and an AI client: Claude Code on a Claude plan, Devin, Pi or a local model. Nix: `nix run github:SaarthurR/atticus-mac` (Nix installations show this update path in Settings). More in the [install guide](docs/GUIDE.md#install).

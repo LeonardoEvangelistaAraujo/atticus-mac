@@ -186,7 +186,8 @@ enum DictationData {
 enum Prefs {
     static let path = (ProcessInfo.processInfo.environment["ATTICUS_DIR"] ?? NSString(string: "~/.config/atticus").expandingTildeInPath) + "/settings.json"
     static let defaults: [String: Any] = ["hotkeyCode": 49, "hotkeyMods": controlKey | optionKey, "hotkeyLabel": "⌃⌥Space", "login": true, "paused": false, "corner": "top-left", "linger": "normal",
-        "soundStart": "Pop", "soundRelease": "Bottle", "soundDone": "Glass", "soundStop": "Tink", "volume": 0.16, "client": "claude", "model": "haiku", "instant": true,
+        "soundStart": "Pop", "soundRelease": "Bottle", "soundDone": "Glass", "soundStop": "Tink", "volume": 0.16, "client": "ollama", "model": "haiku", "instant": true,
+        "ollamaBase": "http://localhost:11434", "ollamaModel": "qwen3:4b-instruct", "cloudFallback": "off", "codexModel": "", "fallbackClaudeModel": "sonnet", "conversationStyle": "natural",
         "wakeWord": false, "wakeWordName": "Atticus", "microphone": "automatic", "quietAudio": false, "quietLevel": 0.18, "agentModel": "sonnet", "drawModel": "sonnet", "agentUserTools": true, "fixSetup": false,
         "modelSuggestions": true,
         "meetingStyle": "Direct", "meetingCustom": "", "meetingStyles": [
@@ -5180,7 +5181,7 @@ final class App: NSObject, WKScriptMessageHandler {
         } else if replying { offerText = text } else { captureSelection(); replacement = nil }
         if !dictate && !drawingReply { targetScreen = currentRequestScreen(panel) }   // a guide may have moved the box to another display
         text = ""; ahead = ""; speechFailed = false; consumed = 0; consumedText = ""; liveRevised = false; did = []
-        if !panel.isVisible && Date().timeIntervalSince(lastDone) > 300 { js("reset"); try? FileManager.default.removeItem(atPath: recent) }
+        if !panel.isVisible && Date().timeIntervalSince(lastDone) > (Prefs.str("conversationStyle") == "brief" ? 300 : 86400) { js("reset"); try? FileManager.default.removeItem(atPath: recent) }
         quietFollowUp = quiet
         if !quiet { pill(dictate) }
         if typeOnly {
@@ -6678,6 +6679,7 @@ final class Onboarding: NSObject, WKScriptMessageHandler, NSWindowDelegate {
         Onboarding.plan { [weak self] c in
             let need = c["need"] as? String ?? ""
             let devin = (c["client"] as? String) == "devin", pi = (c["client"] as? String) == "pi", server = (c["client"] as? String) == "server"
+            if ["ollama", "codex"].contains(c["client"] as? String ?? "") { Atticus.settings.open(tab: "brain"); return }
             if need.isEmpty, c["ok"] as? Bool == false { Atticus.settings.open(); return }
             if need == "upgrade" { NSWorkspace.shared.open(URL(string: "https://claude.ai/upgrade")!); return }
             var cmd = need == "install"
@@ -6757,6 +6759,7 @@ final class Onboarding: NSObject, WKScriptMessageHandler, NSWindowDelegate {
         case "microphone": return AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         case "speech": return SFSpeechRecognizer.authorizationStatus() == .authorized
         case "calendar": return EKEventStore.authorizationStatus(for: .event) == .fullAccess
+        case "reminders": return EKEventStore.authorizationStatus(for: .reminder) == .fullAccess
         default: return false
         }
     }
@@ -6809,6 +6812,7 @@ final class Onboarding: NSObject, WKScriptMessageHandler, NSWindowDelegate {
         case "microphone": return AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined ? 0 : -1
         case "speech": return SFSpeechRecognizer.authorizationStatus() == .notDetermined ? 0 : -1
         case "calendar": return EKEventStore.authorizationStatus(for: .event) == .notDetermined ? 0 : -1
+        case "reminders": return EKEventStore.authorizationStatus(for: .reminder) == .notDetermined ? 0 : -1
         case "screen": return UserDefaults.standard.bool(forKey: "askedScreen") ? -1 : 0
         case "automation": return bundle(app).map { [OSStatus(errAEEventWouldRequireUserConsent), OSStatus(procNotFound)].contains(Apps.check($0, ask: false)) ? 0 : -1 } ?? -1   // a closed app can't answer yet
         default: return -1
@@ -6859,7 +6863,7 @@ final class Onboarding: NSObject, WKScriptMessageHandler, NSWindowDelegate {
     }
 
     func allow(_ need: String, app: String, done: ((Bool) -> Void)? = nil) {
-        let ids = ["accessibility": "ax", "screen": "screen", "microphone": "mic", "speech": "speech", "calendar": "calendar"]
+        let ids = ["accessibility": "ax", "screen": "screen", "microphone": "mic", "speech": "speech", "calendar": "calendar", "reminders": "reminders"]
         if let id = ids[need] { grant(id, done: done); return }
         if need == "automation" {
             guard let id = Onboarding.bundle(app) else { settings("Automation", point: app); return }
@@ -6892,7 +6896,7 @@ final class Onboarding: NSObject, WKScriptMessageHandler, NSWindowDelegate {
             return
         }
         if b["do"] == "feedback" { Atticus.settings.open(tab: "feedback"); return }
-        if b["do"] == "provider", let c = b["client"], ["claude", "devin", "pi"].contains(c) {   // the plan row's Change provider sheet
+        if b["do"] == "provider", let c = b["client"], ["claude", "devin", "pi", "ollama", "codex"].contains(c) {   // the plan row's Change provider sheet
             Atticus.settings.apply("client", c)
             for k in ["apiBase", "apiKey", "apiModel"] { if let v = b[k] { Atticus.settings.apply(k, v) } }
             Atticus.settings.push(); return checkPlan()
@@ -6949,6 +6953,10 @@ final class Onboarding: NSObject, WKScriptMessageHandler, NSWindowDelegate {
             if EKEventStore.authorizationStatus(for: .event) == .notDetermined { note("macOS popup"); calendar.requestFullAccessToEvents { ok, _ in answered(ok) } }
             else if let done { note("status only"); done(EKEventStore.authorizationStatus(for: .event) == .fullAccess) }
             else { note("System Settings"); settings("Calendars", why: "calendar already answered") }
+        case "reminders":
+            if EKEventStore.authorizationStatus(for: .reminder) == .notDetermined { note("macOS popup"); calendar.requestFullAccessToReminders { ok, _ in answered(ok) } }
+            else if let done { note("status only"); done(EKEventStore.authorizationStatus(for: .reminder) == .fullAccess) }
+            else { note("System Settings"); settings("Reminders", why: "reminders already answered") }
         case "screen":
             // First click: only macOS's own prompt (its button lands on the right list). Opening Settings at the
             // same time put people in the wrong section; later clicks, when macOS won't prompt again, open Settings.
@@ -7911,7 +7919,7 @@ final class SettingsWindow: NSObject, WKScriptMessageHandler, WKNavigationDelega
         if k == "meetingNudge", v as? Bool == true, EKEventStore.authorizationStatus(for: .event) != .fullAccess {
             calendar.requestFullAccessToEvents { ok, _ in if !ok { DispatchQueue.main.async { Prefs.set("meetingNudge", false); settings.push() } } }
         }
-        if ["routing", "model", "client", "apiBase", "apiKey", "apiModel"].contains(k) {   // a new key must not reuse a worker started with the old one
+        if ["routing", "model", "client", "apiBase", "apiKey", "apiModel", "ollamaBase", "ollamaModel", "cloudFallback", "codexModel", "fallbackClaudeModel", "conversationStyle"].contains(k) {   // a new key must not reuse a worker started with the old one
             app.dismissUpgrade()
             app.unwarm(); app.js("models", app.modelChoices())
             if meeting.answering == nil {
@@ -8018,6 +8026,13 @@ final class SettingsWindow: NSObject, WKScriptMessageHandler, WKNavigationDelega
                 let p = py(["--models"], ["ATTICUS_PROBE_BASE":base, "ATTICUS_PROBE_KEY":key]), out = Pipe(); p.standardOutput = out
                 try? p.run(); let d = out.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
                 self?.send("models", ["base":base, "key":key, "list":(try? JSONSerialization.jsonObject(with: d)) as? [String] ?? []])
+            }
+        case "ollamaModels":
+            let base = Prefs.str("ollamaBase")
+            DispatchQueue.global().async { [weak self] in
+                let p = py(["--ollama-models"]), out = Pipe(); p.standardOutput = out
+                try? p.run(); let d = out.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
+                self?.send("ollamaModels", ["base":base, "list":(try? JSONSerialization.jsonObject(with:d)) as? [String] ?? []])
             }
         case "localServers": detectLocalServers { [weak self] found in self?.send("local", found) }
         case "copy": if let text = b["text"] as? String { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string); send("notice", ["text": "Copied."]) }
@@ -8245,6 +8260,62 @@ let meetingPrepPrompt = "Create a factual plain-text brief for my next meeting. 
 
 
 // Structured EventKit backend; the Python tool owns picks and approval cards.
+enum RemindersTool {
+    static func row(_ reminder: EKReminder) -> [String: Any] {
+        let f = ISO8601DateFormatter(); f.timeZone = .current
+        return ["id": reminder.calendarItemIdentifier, "title": reminder.title ?? "", "notes": reminder.notes ?? "",
+                "listID": reminder.calendar.calendarIdentifier, "list": reminder.calendar.title,
+                "writable": reminder.calendar.allowsContentModifications, "completed": reminder.isCompleted,
+                "due": reminder.dueDateComponents?.date.map { f.string(from: $0) } ?? "",
+                "modified": reminder.lastModifiedDate.map { f.string(from: $0) } ?? ""]
+    }
+    static func run(_ data: [String: Any], store: EKEventStore = EKEventStore()) throws -> [String: Any] {
+        guard EKEventStore.authorizationStatus(for: .reminder) == .fullAccess else { return ["need": "reminders"] }
+        let action = data["action"] as? String ?? ""
+        if action == "list" {
+            let semaphore = DispatchSemaphore(value: 0)
+            var reminders: [EKReminder] = []
+            let request = store.fetchReminders(matching: store.predicateForReminders(in: nil)) { rows in reminders = rows ?? []; semaphore.signal() }
+            guard semaphore.wait(timeout: .now() + 15) == .success else { store.cancelFetchRequest(request); return ["error": "Reminders timed out."] }
+            let query = data["query"] as? String ?? "", completed = data["completed"] as? Bool ?? false
+            return ["reminders": reminders.filter { $0.isCompleted == completed && (query.isEmpty || ($0.title ?? "").localizedCaseInsensitiveContains(query)) }.map { row($0) },
+                    "lists": store.calendars(for: .reminder).map { ["id": $0.calendarIdentifier, "title": $0.title, "writable": $0.allowsContentModifications] as [String: Any] }]
+        }
+        guard ["get", "add", "update", "complete", "delete"].contains(action) else { return ["error": "Unknown reminder action."] }
+        let reminder: EKReminder
+        if action == "add" {
+            guard let title = data["title"] as? String, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return ["error": "A title is required."] }
+            let target = (data["listID"] as? String).flatMap { store.calendar(withIdentifier: $0) } ?? (data["listID"] == nil ? store.defaultCalendarForNewReminders() : nil)
+            guard let target, target.allowedEntityTypes.contains(.reminder), target.allowsContentModifications else { return ["error": "Choose a writable reminder list."] }
+            reminder = EKReminder(eventStore: store); reminder.calendar = target; reminder.title = title
+        } else {
+            guard let id = data["id"] as? String, let found = store.calendarItem(withIdentifier: id) as? EKReminder else { return ["error": "Reminder not found. Read it again."] }
+            reminder = found
+            if action == "get" { return ["reminder": row(reminder)] }
+            guard let expected = data["expected"] as? [String: Any], NSDictionary(dictionary: row(reminder)).isEqual(to: expected) else { return ["error": "Reminder changed. Read it and ask for approval again."] }
+            guard reminder.calendar.allowsContentModifications else { return ["error": "This reminder list is read-only."] }
+        }
+        if action == "delete" { let deleted = row(reminder); try store.remove(reminder, commit: true); return ["deleted": deleted] }
+        if let title = data["title"] as? String {
+            guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return ["error": "A title is required."] }
+            reminder.title = title
+        }
+        if let notes = data["notes"] as? String { reminder.notes = notes }
+        if let due = data["due"] as? String {
+            if due.isEmpty { reminder.dueDateComponents = nil; reminder.alarms = nil }
+            else {
+                guard let date = CalendarTool.date(due) else { return ["error": "Use an ISO8601 due date with timezone offset."] }
+                var components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+                components.timeZone = .current; components.calendar = .current
+                reminder.dueDateComponents = components; reminder.alarms = [EKAlarm(absoluteDate: date)]
+            }
+        }
+        if action == "complete" { reminder.isCompleted = true }
+        try store.save(reminder, commit: true)
+        return ["reminder": row(reminder)]
+    }
+}
+
 enum CalendarTool {
     static func date(_ value: Any?) -> Date? {
         guard let text = value as? String else { return nil }
@@ -8260,7 +8331,7 @@ enum CalendarTool {
         return ["id": event.eventIdentifier ?? "", "title": event.title ?? "", "start": f.string(from: event.startDate),
                 "end": f.string(from: event.endDate), "calendarID": event.calendar.calendarIdentifier,
                 "calendar": event.calendar.title, "writable": event.calendar.allowsContentModifications, "allDay": event.isAllDay,
-                "attendees": attendees,
+                "attendees": attendees, "location": event.location ?? "", "notes": event.notes ?? "",
                 "modified": event.lastModifiedDate.map { f.string(from: $0) } ?? ""]
     }
     static func run(_ data: [String: Any], store: EKEventStore = EKEventStore()) throws -> [String: Any] {
@@ -8276,7 +8347,7 @@ enum CalendarTool {
                 ["id": $0.calendarIdentifier, "title": $0.title, "writable": $0.allowsContentModifications] as [String: Any]
             }]
         }
-        guard ["add", "move", "delete"].contains(action) else { return ["error": "Unknown calendar action."] }
+        guard ["add", "move", "update", "delete"].contains(action) else { return ["error": "Unknown calendar action."] }
         let event: EKEvent
         if action == "add" {
             guard let title = data["title"] as? String, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return ["error": "A title is required."] }
@@ -8296,7 +8367,14 @@ enum CalendarTool {
             try store.remove(event, span: .thisEvent, commit: true)
             return ["deleted": data["event"] ?? [:]]
         }
-        guard let start = date(data["start"]), let end = date(data["end"]), end > start else { return ["error": "Use a start and a later end with timezone offsets."] }
+        guard let start = date(data["start"]) ?? (action == "update" ? event.startDate : nil),
+              let end = date(data["end"]) ?? (action == "update" ? event.endDate : nil), end > start else { return ["error": "Use a start and a later end with timezone offsets."] }
+        if let title = data["title"] as? String {
+            guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return ["error": "A title is required."] }
+            event.title = title
+        }
+        if let location = data["location"] as? String { event.location = location }
+        if let notes = data["notes"] as? String { event.notes = notes }
         event.startDate = start; event.endDate = end
         try store.save(event, span: .thisEvent, commit: true)
         return ["event": row(event)]
@@ -10606,6 +10684,15 @@ if CommandLine.arguments.dropFirst() == ["--calendar"] {
         result = try CalendarTool.run(data)
     } catch { result = ["error": "Calendar could not finish: \(error.localizedDescription)"] }
     if let json = try? JSONSerialization.data(withJSONObject: result), let text = String(data: json, encoding: .utf8) { print(text) }
+    exit(0)
+}
+if CommandLine.arguments.dropFirst() == ["--reminders"] {
+    let result: [String: Any]
+    do {
+        guard let data = try JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile()) as? [String: Any] else { throw Hands.Failure("Expected a reminder JSON object.") }
+        result = try RemindersTool.run(data)
+    } catch { result = ["error": "Reminders could not finish: \(error.localizedDescription)"] }
+    if let json = try? JSONSerialization.data(withJSONObject: result) { print(String(decoding: json, as: UTF8.self)) }
     exit(0)
 }
 if CommandLine.arguments.count >= 2, CommandLine.arguments[1] == "--hands" { exit(Hands.cli(Array(CommandLine.arguments.dropFirst(2)))) }

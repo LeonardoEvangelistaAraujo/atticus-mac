@@ -49,6 +49,19 @@ const tick = ms => new Promise(r => setTimeout(r, ms));
 
 @unittest.skipUnless(sys.platform == 'darwin', 'macOS WebKit page check')
 class SettingsPageTests(unittest.TestCase):
+    def test_local_assistant_settings_show_only_selected_cloud_options(self):
+        out = self.page('''
+st.load({prefs:{hotkeyLabel:'⌃⌥Space', client:'ollama'}}); st.tab('brain');
+const local = !document.getElementById('ollamasettings').hidden;
+const initiallyOff = document.getElementById('cloudsettings').hidden;
+const select = document.getElementById('cloudFallback'); select.value = 'codex'; select.dispatchEvent(new Event('change'));
+const codex = !document.getElementById('cloudsettings').hidden && !document.getElementById('codexmodelrow').hidden && document.getElementById('fallbackclauderow').hidden;
+st.ollamaModels({base:'http://localhost:11434', list:['qwen3:4b-instruct','qwen3.5:9b']});
+return {local, initiallyOff, codex, names:[...document.getElementById('ollamamodels').options].map(o=>o.value)};
+''')
+        self.assertEqual(out['result'], {'local':True,'initiallyOff':True,'codex':True,'names':['qwen3:4b-instruct','qwen3.5:9b']})
+        self.assertIn({'do':'set','k':'cloudFallback','v':'codex'}, out['posts'])
+
     def test_auto_minimize_hydrates_and_updates_without_reopening_settings(self):
         out = self.page("""
 st.load({prefs:{hotkeyLabel:'⌃⌥Space',autoMinimize:true}});
