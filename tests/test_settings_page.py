@@ -49,6 +49,57 @@ const tick = ms => new Promise(r => setTimeout(r, ms));
 
 @unittest.skipUnless(sys.platform == 'darwin', 'macOS WebKit page check')
 class SettingsPageTests(unittest.TestCase):
+    def test_portuguese_speech_language_is_independent_of_interface(self):
+        out=self.page('''
+st.load({prefs:{hotkeyLabel:'⌃⌥Space',uiLanguage:'en',speechLanguage:'pt-BR'}});st.tab('voice');
+const select=document.getElementById('speechlanguage'), before=select.value;
+select.value='pt-PT';select.dispatchEvent(new Event('change'));
+return {before,after:select.value,interface:document.querySelector('[data-k=uiLanguage]').value};
+''')
+        self.assertEqual(out['result'],{'before':'pt-BR','after':'pt-PT','interface':'en'})
+        self.assertIn({'do':'set','k':'speechLanguage','v':'pt-PT'},out['posts'])
+
+    def test_installed_voice_picker_saves_choice_and_shows_listening_status(self):
+        out=self.page('''
+st.load({prefs:{hotkeyLabel:'⌃⌥Space',voice:'Samantha',wakeWord:true},
+ voices:[{id:'Samantha',name:'Samantha · English'},{id:'Luciana',name:'Luciana · Portuguese'}],
+ listening:'Listening for “Atticus”.'}); st.tab('voice');
+const voice=document.getElementById('replyvoice'), initial=voice.value;
+voice.value='Luciana';voice.dispatchEvent(new Event('change'));
+document.querySelector('[data-do=testVoice]').click();
+st.listening('Listening to you. Pause to send.');
+return {initial,selected:voice.value,names:[...voice.options].map(o=>o.value),status:document.getElementById('listeningstatus').textContent};
+''')
+        self.assertEqual(out['result'],{'initial':'Samantha','selected':'Luciana','names':['','Samantha','Luciana'],'status':'Listening to you. Pause to send.'})
+        self.assertIn({'do':'set','k':'voice','v':'Luciana'},out['posts'])
+        self.assertIn({'do':'testVoice'},out['posts'])
+
+    def test_ordered_cloud_fallback_shows_both_model_settings(self):
+        out = self.page('''
+st.load({prefs:{hotkeyLabel:'⌃⌥Space', client:'ollama'}}); st.tab('brain');
+const select = document.getElementById('cloudFallback');
+return ['codex-claude','claude-codex'].map(value => {
+  select.value = value; select.dispatchEvent(new Event('change'));
+  return [select.value, !document.getElementById('cloudsettings').hidden,
+    !document.getElementById('codexmodelrow').hidden, !document.getElementById('fallbackclauderow').hidden];
+});
+''')
+        self.assertEqual(out['result'], [['codex-claude',True,True,True],['claude-codex',True,True,True]])
+        self.assertIn({'do':'set','k':'cloudFallback','v':'codex-claude'}, out['posts'])
+
+    def test_local_assistant_settings_show_only_selected_cloud_options(self):
+        out = self.page('''
+st.load({prefs:{hotkeyLabel:'⌃⌥Space', client:'ollama'}}); st.tab('brain');
+const local = !document.getElementById('ollamasettings').hidden;
+const initiallyOff = document.getElementById('cloudsettings').hidden;
+const select = document.getElementById('cloudFallback'); select.value = 'codex'; select.dispatchEvent(new Event('change'));
+const codex = !document.getElementById('cloudsettings').hidden && !document.getElementById('codexmodelrow').hidden && document.getElementById('fallbackclauderow').hidden;
+st.ollamaModels({base:'http://localhost:11434', list:['qwen3:4b-instruct','qwen3.5:9b']});
+return {local, initiallyOff, codex, names:[...document.getElementById('ollamamodels').options].map(o=>o.value)};
+''')
+        self.assertEqual(out['result'], {'local':True,'initiallyOff':True,'codex':True,'names':['qwen3:4b-instruct','qwen3.5:9b']})
+        self.assertIn({'do':'set','k':'cloudFallback','v':'codex'}, out['posts'])
+
     def test_auto_minimize_hydrates_and_updates_without_reopening_settings(self):
         out = self.page("""
 st.load({prefs:{hotkeyLabel:'⌃⌥Space',autoMinimize:true}});

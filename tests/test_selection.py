@@ -248,6 +248,7 @@ final class Harness {
  var drawingReply = false; let drawing = DrawingStub(); var proc: Process?
  func cancel() {}; func hush() {}; func hush(keepReply: Bool, keepWarm: Bool = false) {}; func typed(_ s: String, heard: Bool = false) {}
  func settleTalkPointer() {}
+ func resumeApprovalListening() {}
  var quietFollowUp = false
  var voicePermissionTarget: String?
  var selectionID = 0, selectionPending = false, selection: TextSelection?, messages: [String] = []

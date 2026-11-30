@@ -34,6 +34,7 @@ final class Harness {
     func typed(_ t: String, heard: Bool) {}; func cancel() { busy = false }
     func rest() -> String { text }; func hide(after: Double) {}; func linger(_ s: Double) -> Double { s }
     func deliver(_ s: String) {}; func cue(_ s: String) {}; func followUpSoon() {}
+    func resumeApprovalListening() {}
     func SpeechSentences() -> Int { 0 }
     // Fake client: records confirmed sends without AI or native app access.
     func run(_ t: String, remaining: String? = nil) { sent.append(t); proc = Worker(); busy = true }

@@ -1304,6 +1304,15 @@
       q.classList.toggle('empty', !w.trim()); q.textContent = w; fit();
     },
     respond(text) {
+      const approval = $('thread').querySelector('.ok[data-voice-approval="true"]:not(.gone)');
+      if (approval) {
+        const t = text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[.!?,]/g, '').replace(/\s+/g, ' ').trim();
+        const yes = ['yes', 'yes please', 'confirm', 'create it', 'allow', 'sim', 'si'].includes(t);
+        const no = ['no', 'no please', 'cancel', 'do not allow', "don't allow", 'nao'].includes(t);
+        if (yes || no) { $('ask').value = ''; approval.querySelectorAll(':scope > div > button')[yes ? 1 : 0].click(); }
+        else { $('ask').value = text; status('Say “Yes” to create it or “No” to cancel', true); }
+        return true;
+      }
       const o = $('thread').querySelector('.pk:not(.gone) .other');   // a choices card: the main box works like its "Something else" field
       if (o) { window.ui.pickHear(); $('ask').value = ''; o.value = text; o.onkeydown({ key: 'Enter', preventDefault() {} }); return true; }
       const d = $('thread').querySelector('.ok.retry:not(.gone)');
@@ -1360,6 +1369,7 @@
     ask([q, cmd, retry, details]) {   // retry: a failure card (Not now / Retry) instead of an approval
       $('thread').querySelectorAll('.ok').forEach(e => e.remove()); unpin(); unstream();
       const d = document.createElement('div'); d.className = 'ok';
+      if (!retry && ['Create this calendar event?', 'Create this reminder?'].includes(q)) d.dataset.voiceApproval = 'true';
       if (retry) {
         d.className = 'ok offer retry';
         d.innerHTML = '<b></b><p></p><div><button data-answer="n">Not now</button><button data-answer="r" class="go">Retry</button></div>' +

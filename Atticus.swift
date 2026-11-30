@@ -186,8 +186,9 @@ enum DictationData {
 enum Prefs {
     static let path = (ProcessInfo.processInfo.environment["ATTICUS_DIR"] ?? NSString(string: "~/.config/atticus").expandingTildeInPath) + "/settings.json"
     static let defaults: [String: Any] = ["hotkeyCode": 49, "hotkeyMods": controlKey | optionKey, "hotkeyLabel": "⌃⌥Space", "login": true, "paused": false, "corner": "top-left", "linger": "normal",
-        "soundStart": "Pop", "soundRelease": "Bottle", "soundDone": "Glass", "soundStop": "Tink", "volume": 0.16, "client": "claude", "model": "haiku", "instant": true,
-        "wakeWord": false, "wakeWordName": "Atticus", "microphone": "automatic", "quietAudio": false, "quietLevel": 0.18, "agentModel": "sonnet", "drawModel": "sonnet", "agentUserTools": true, "fixSetup": false,
+        "soundStart": "Pop", "soundRelease": "Bottle", "soundDone": "Glass", "soundStop": "Tink", "volume": 0.16, "client": "ollama", "model": "haiku", "instant": true,
+        "ollamaBase": "http://localhost:11434", "ollamaModel": "qwen3:4b-instruct", "cloudFallback": "off", "codexModel": "", "fallbackClaudeModel": "sonnet", "conversationStyle": "natural",
+        "wakeWord": false, "wakeWordName": "Atticus", "microphone": "automatic", "speechLanguage": "interface", "quietAudio": false, "quietLevel": 0.18, "agentModel": "sonnet", "drawModel": "sonnet", "agentUserTools": true, "fixSetup": false,
         "modelSuggestions": true,
         "meetingStyle": "Direct", "meetingCustom": "", "meetingStyles": [
             ["name": "Direct", "text": "Lead with the answer in plain words. No hedging or filler."],
@@ -233,6 +234,10 @@ enum Prefs {
     }
     static func bool(_ k: String) -> Bool { d[k] as? Bool ?? false }
     static func str(_ k: String) -> String { d[k] as? String ?? "" }
+    static var speechLanguage: String {
+        let selected = str("speechLanguage")
+        return selected.isEmpty || selected == "interface" ? (str("uiLanguage") == "auto" ? "en" : uiLanguage) : selected
+    }
     static var uiLanguage: String { resolveUILanguage(str("uiLanguage")) }
     static func resolveUILanguage(_ choice: String) -> String {
         let language = choice == "auto" ? (Locale.preferredLanguages.first ?? "en") : choice
@@ -242,10 +247,12 @@ enum Prefs {
     static func num(_ k: String) -> Double { (d[k] as? NSNumber)?.doubleValue ?? 0 }
 }
 
-// Only an explicit language choice and the engine's own supported list can opt into non-English speech.
-func supportedSpeechLocale(_ locales: [Locale], language: String = Prefs.str("uiLanguage") == "auto" ? "en" : Prefs.uiLanguage) -> Locale {
-    guard language != "en", let locale = locales.first(where: { $0.language.languageCode?.identifier == language }) else { return Locale(identifier: "en-US") }
-    return locale
+// Speech language is independent of the interface. Prefer exact regional variants, then the engine's supported base language.
+func supportedSpeechLocale(_ locales: [Locale], language: String = Prefs.speechLanguage) -> Locale {
+    if language == "en" { return Locale(identifier: "en-US") }
+    let requested = Locale(identifier: language)
+    if let exact = locales.first(where: { $0.identifier(.bcp47) == requested.identifier(.bcp47) }) { return exact }
+    return locales.first { $0.language.languageCode?.identifier == requested.language.languageCode?.identifier } ?? Locale(identifier: "en-US")
 }
 
 // Some Macs on macOS 26 can't run SpeechTranscriber at all (no languages, or not available): DictationTranscriber stands in there.
@@ -859,6 +866,14 @@ func usableReadAloudVoice(_ words: String) -> String? {
     let selections = CFPreferencesCopyAppValue("SpokenContentDefaultVoiceSelectionsByLanguage" as CFString, "com.apple.Accessibility" as CFString) as? [Any] ?? []
     return preferredReadAloudVoice(selections, voices: voices, names: names, selected: Prefs.str("voice"), region: Locale.current.region?.identifier, majorVersion: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
                                    language: NLLanguageRecognizer.dominantLanguage(for: words)?.rawValue ?? "en")
+}
+func readAloudVoiceChoices() -> [[String: String]] {
+    let voices = AVSpeechSynthesisVoice.speechVoices()
+    return (installedSayVoices ?? []).sorted().map { name in
+        let voice = voices.first { sayVoiceName($0.name, names: [name]) == name }
+        let language = voice.flatMap { Locale.current.localizedString(forIdentifier: $0.language) }
+        return ["id": name, "name": name + (language.map { " · " + $0 } ?? "")]
+    }
 }
 func readAloudArguments(_ words: String, pick: (String) -> String? = usableReadAloudVoice, rate: Double = Prefs.num("voiceRate"), compactTip: () -> Void) -> [String] {
     let voice = pick(words)
@@ -3744,6 +3759,14 @@ final class App: NSObject, WKScriptMessageHandler {
     let wakeMic = Mic()
     var wakeRecognizer: SFSpeechRecognizer?
     var wakeTask: SFSpeechRecognitionTask?, wakeRequest: SFSpeechAudioBufferRecognitionRequest?
+    var wakeAnalyzer: SpeechAnalyzer?, wakeFeed: AsyncStream<AnalyzerInput>.Continuation?
+    var wakeSetup: Task<Void, Never>?, wakeReading: Task<Void, Never>?, wakePreparing = false
+    var wakeListening: Bool { wakeRequest != nil || wakeAnalyzer != nil || wakePreparing }
+    var listeningStatus = "Wake word is off."
+    func listening(_ text: String) {
+        guard listeningStatus != text else { return }
+        listeningStatus = text; Atticus.settings.send("listening", text)
+    }
     var wakeID = 0, wakeRetry = Date.distantPast, wakeBegan = Date.distantPast, wakeDevice = ""
     var wakeBackoff = 1.0, wakePermissionID = 0, wakeWhy = "?"
     static var wakeName: String {   // blank would match everything, so it falls back
@@ -3756,8 +3779,11 @@ final class App: NSObject, WKScriptMessageHandler {
     func stopWake() {
         wakeID += 1
         let task = wakeTask, request = wakeRequest
+        let analyzer = wakeAnalyzer, feed = wakeFeed
+        wakeSetup?.cancel(); wakeReading?.cancel()
+        wakeSetup = nil; wakeReading = nil; wakeAnalyzer = nil; wakeFeed = nil; wakePreparing = false
         wakeTask = nil; wakeRequest = nil; wakeRecognizer = nil
-        wakeMic.stop { task?.cancel(); request?.endAudio() }   // drain audio callbacks before ending their request
+        wakeMic.stop { task?.cancel(); request?.endAudio(); feed?.finish(); Task { await analyzer?.cancelAndFinishNow() } }   // drain audio callbacks before ending their request
     }
     func wakeFailed() {
         if Date().timeIntervalSince(wakeBegan) > 10 { wakeBackoff = 1 }
@@ -3766,27 +3792,90 @@ final class App: NSObject, WKScriptMessageHandler {
     func clickMicrophone(quiet: Bool = false) {
         clickTalk = true; start(dictate: false, quiet: quiet); if !engine.isRunning { clickTalk = false }
     }
+    func startAnalyzerWake(_ device: AVCaptureDevice) {
+        wakePreparing = true; wakeID += 1; let id = wakeID
+        wakeBegan = Date(); wakeDevice = device.uniqueID
+        listening("Preparing on-device wake-word listening…")
+        wakeSetup = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let locales = await SpeechTranscriber.supportedLocales
+                let locale = supportedSpeechLocale(locales)
+                let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+                if let install = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) { try await install.downloadAndInstall() }
+                guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
+                    throw NSError(domain: "WakeWord", code: 1, userInfo: [NSLocalizedDescriptionKey: "No supported speech audio format."])
+                }
+                guard wakeID == id, !Task.isCancelled else { return }
+                let (stream, feed) = AsyncStream<AnalyzerInput>.makeStream()
+                let analyzer = SpeechAnalyzer(modules: [transcriber])
+                wakeAnalyzer = analyzer; wakeFeed = feed; wakePreparing = false
+                wakeReading = Task { @MainActor [weak self] in
+                    do {
+                        for try await result in transcriber.results {
+                            guard let self, wakeID == id, !Task.isCancelled else { return }
+                            if Self.hasWakeWord(String(result.text.characters), word: Self.wakeName) {
+                                wakeBackoff = 1; stopWake(); handsFree = true; clickMicrophone(); return
+                            }
+                        }
+                        if let self, wakeID == id { wakeFailed() }
+                    } catch {
+                        if let self, wakeID == id {
+                            listening("Wake word unavailable: " + error.localizedDescription)
+                            NSLog("Wake word: analyzer error %@", error.localizedDescription); wakeFailed()
+                        }
+                    }
+                }
+                let context = AnalysisContext(); context.contextualStrings[.general] = [Self.wakeName]
+                try await analyzer.setContext(context); try await analyzer.start(inputSequence: stream)
+                guard wakeID == id, !Task.isCancelled else { return }
+                var converter: AVAudioConverter?, source: AVAudioFormat?
+                wakeMic.start(device, sampleRate: format.sampleRate, { buffer in
+                    if buffer.format == format { feed.yield(AnalyzerInput(buffer: buffer)); return }
+                    if source != buffer.format { source = buffer.format; converter = AVAudioConverter(from: buffer.format, to: format) }
+                    guard let converter, let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(Double(buffer.frameLength) * format.sampleRate / buffer.format.sampleRate) + 1) else { return }
+                    var given = false, error: NSError?
+                    converter.convert(to: output, error: &error) { _, status in
+                        if given { status.pointee = .noDataNow; return nil }; given = true; status.pointee = .haveData; return buffer
+                    }
+                    if error == nil && output.frameLength > 0 { feed.yield(AnalyzerInput(buffer: output)) }
+                }) { [weak self] result in
+                    guard let self, wakeID == id else { return }
+                    if case .failure(let error) = result { listening("Microphone unavailable: " + error.localizedDescription); wakeFailed() }
+                    else { wakeBegan = Date(); listening("Listening for “\(Self.wakeName)”."); NSLog("Wake word: SpeechAnalyzer listening") }
+                }
+            } catch {
+                guard wakeID == id else { return }
+                listening("Wake word unavailable: " + error.localizedDescription)
+                NSLog("Wake word: setup error %@", error.localizedDescription); wakeFailed()
+            }
+        }
+    }
     func wakeTick() {
         let waits: [(String, Bool)] = [("off", !Prefs.bool("wakeWord")), ("paused", Prefs.bool("paused")), ("asleep", wakeSleeping), ("inactive", wakeInactive),
             ("meeting", meeting.running), ("busy", busy), ("talking", engine.isRunning), ("dictating", dictating), ("typing", composing),
-            ("shortcut", shortcutDown || dictateShortcutDown), ("box", panel.isVisible && !handsFree),
+            ("shortcut", shortcutDown || dictateShortcutDown),
             ("speaking", voice?.isRunning == true || drawing.voice?.isRunning == true), ("sound", cueSound?.isPlaying == true || Date() < cueEnds),
             ("onboarding", onboarding.win != nil), ("mic permission", AVCaptureDevice.authorizationStatus(for: .audio) != .authorized),
             ("speech permission", SFSpeechRecognizer.authorizationStatus() != .authorized)]
         let why = waits.first { $0.1 }?.0 ?? ""
-        if why != wakeWhy { wakeWhy = why; NSLog("Wake word: %@", why.isEmpty ? "listening" : "waits (\(why))") }   // app.err shows why it is not listening
+        if why != wakeWhy {
+            wakeWhy = why; NSLog("Wake word: %@", why.isEmpty ? "listening" : "waits (\(why))")
+            if !why.isEmpty { listening(why == "off" ? "Wake word is off." : engine.isRunning && handsFree ? "Listening to you. Pause to send." : "Listening paused: \(why).") }
+        }
         guard why.isEmpty else {
-            if wakeRequest != nil { stopWake() }; return
+            if wakeListening { stopWake() }; return
         }
         if handsFree && followUp {
             followUp = false; stopWake(); clickMicrophone(quiet: true); return
         }
         let device = listenMic().flatMap { AVCaptureDevice(uniqueID: $0.uid) } ?? AVCaptureDevice.default(for: .audio)
-        if wakeRequest != nil {
-            if device?.uniqueID != wakeDevice || Date().timeIntervalSince(wakeBegan) > 50 { wakeFailed() }
+        if wakeListening {
+            if device?.uniqueID != wakeDevice || !wakePreparing && Date().timeIntervalSince(wakeBegan) > 50 { wakeFailed() }
             return
         }
         guard Date() >= wakeRetry else { return }   // waiting out a backoff must not push the retry later
+        if let device, SpeechTranscriber.isAvailable { startAnalyzerWake(device); return }
         guard let device,
               let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US")),
               recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else { NSLog("Wake word: no on-device recognizer or mic, retry in 30 s"); wakeRetry = Date().addingTimeInterval(30); return }
@@ -3802,7 +3891,7 @@ final class App: NSObject, WKScriptMessageHandler {
                     wakeBackoff = 1
                     stopWake(); handsFree = true; clickMicrophone()
                 } else if error != nil || result?.isFinal == true {
-                    if let error { NSLog("Wake word: recognizer error %@", error.localizedDescription) }
+                    if let error { listening("Wake word unavailable: " + error.localizedDescription); NSLog("Wake word: recognizer error %@", error.localizedDescription) }
                     if error == nil { wakeBackoff = 1 }; wakeFailed()
                 }
             }
@@ -3823,7 +3912,7 @@ final class App: NSObject, WKScriptMessageHandler {
                 missingVoicePermission(mic ? "speech" : "microphone") { [weak self] in
                     Prefs.set("wakeWord", true); self?.enableWakeWord(settings: true)
                 }
-            } else if SFSpeechRecognizer(locale: Locale(identifier: "en-US"))?.supportsOnDeviceRecognition != true {
+            } else if !SpeechTranscriber.isAvailable && SFSpeechRecognizer(locale: Locale(identifier: "en-US"))?.supportsOnDeviceRecognition != true {
                 Prefs.set("wakeWord", false)
                 Atticus.settings.send("notice", ["text": "On-device Speech Recognition is unavailable on this Mac."])
             }
@@ -3859,8 +3948,8 @@ final class App: NSObject, WKScriptMessageHandler {
         Whisper.shared.stop()
         guard !preparingSpeech else { return }
         preparingSpeech = true
-        let choice = Prefs.str("uiLanguage"), model = Prefs.str("speechModel")
-        let language = choice == "auto" ? "en" : Prefs.uiLanguage
+        let choice = Prefs.speechLanguage, model = Prefs.str("speechModel")
+        let language = choice
         Task { [weak self] in
             var locales = await SpeechTranscriber.supportedLocales
             let dictation = !speechTranscriberServes(supportedSpeechLocale(locales, language: language), available: SpeechTranscriber.isAvailable,
@@ -3881,7 +3970,7 @@ final class App: NSObject, WKScriptMessageHandler {
             let f = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [m])
             await MainActor.run {
                 self.speechLocales[model] = locales; self.speechFormat = f; self.preparingSpeech = false
-                if choice != Prefs.str("uiLanguage") || model != Prefs.str("speechModel") { self.prepareSpeech() }
+                if choice != Prefs.speechLanguage || model != Prefs.str("speechModel") { self.prepareSpeech() }
             }
         }
     }
@@ -4561,7 +4650,10 @@ final class App: NSObject, WKScriptMessageHandler {
             if let k = b["off"] as? String, ["tips", "support"].contains(k) { Atticus.settings.apply(k, false); Atticus.settings.push() }   // a tip's own "Turn off"; never safe mode
             if let v = b["improve"] as? Bool { Atticus.settings.apply("improve", v); Atticus.settings.push() }
             if let item = b["memory"] as? [String: Any] { Atticus.settings.reveal(item) }   // a receipt's item: Settings → Memory, at that item
-            if let ok = b["allow"] as? Bool, !askFile.isEmpty { allow(ok) }
+            if let ok = b["allow"] as? Bool, !askFile.isEmpty {
+                if askNeed["approval"] as? Bool == true { stopOfferInput(); retryOffer = false }
+                allow(ok)
+            }
             return
         }
         let size = ((m.body as? [NSNumber]) ?? [m.body as? NSNumber].compactMap { $0 }).map { CGFloat($0.doubleValue) }
@@ -5169,6 +5261,7 @@ final class App: NSObject, WKScriptMessageHandler {
         if busy && !replying {   // pressed again while it works = cancel
             return cancel()
         }
+        if !dictate && Prefs.bool("wakeWord") { handsFree = true }   // a shortcut-started voice chat also resumes listening after replies
         talkPath = []; talkReleased = false
         cancelFast(); noteHidden()
         speechTrace = ProcessInfo.processInfo.environment["ATTICUS_SPEECH_TIMING"] == "1" ? SpeechTrace("\(dictate ? "dictation" : "talk")/\(Prefs.str("speechModel"))", began: speechPressedAt ?? ProcessInfo.processInfo.systemUptime) : nil
@@ -5180,7 +5273,7 @@ final class App: NSObject, WKScriptMessageHandler {
         } else if replying { offerText = text } else { captureSelection(); replacement = nil }
         if !dictate && !drawingReply { targetScreen = currentRequestScreen(panel) }   // a guide may have moved the box to another display
         text = ""; ahead = ""; speechFailed = false; consumed = 0; consumedText = ""; liveRevised = false; did = []
-        if !panel.isVisible && Date().timeIntervalSince(lastDone) > 300 { js("reset"); try? FileManager.default.removeItem(atPath: recent) }
+        if !panel.isVisible && Date().timeIntervalSince(lastDone) > (Prefs.str("conversationStyle") == "brief" ? 300 : 86400) { js("reset"); try? FileManager.default.removeItem(atPath: recent) }
         quietFollowUp = quiet
         if !quiet { pill(dictate) }
         if typeOnly {
@@ -5259,7 +5352,7 @@ final class App: NSObject, WKScriptMessageHandler {
                 guard let self, listenID == listeningID, engine.isRunning, !whisperReleasing else { return t.invalidate() }
                 sampleTalkPointer()
                 let f = (dictating ? dictateHotkey() : hotkey()).flags, held = Date().timeIntervalSince(began)
-                if clickTalk && text.isEmpty && held > 8 { t.invalidate(); if quietFollowUp { hush(); fadeIdleHandsFree(); return }; if offerText != nil { stopOfferInput(); return }; hush(); js("stopped", ""); return hide(after: 3) }   // nothing said: stop the mic quietly
+                if clickTalk && text.isEmpty && held > 8 { t.invalidate(); if offerText != nil { stopOfferInput(); if askNeed["approval"] as? Bool == true && handsFree { clickMicrophone(quiet: true) }; return }; if quietFollowUp { hush(); fadeIdleHandsFree(); return }; hush(); js("stopped", ""); return hide(after: 3) }   // a silent approval keeps the pending request alive
                 if whisper && clickTalk && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && Date().timeIntervalSince(whisperVoice) >= 1.3 { t.invalidate(); return stop() }   // heard() is too late for the 1.3 s pause
                 if whisper { whisperTick(listeningID) }
                 else if dictating && held >= nextSpeechRollover { nextSpeechRollover += 50; rolloverSpeech(listeningID: listeningID) }
@@ -5798,6 +5891,14 @@ final class App: NSObject, WKScriptMessageHandler {
         if !heard { js("listen", keep); if let s = selection { js("selected", s.text) } }; show(); js("words", t); run(t)
     }
 
+    func resumeApprovalListening() {
+        guard askNeed["approval"] as? Bool == true, handsFree else { return }
+        let path = askFile
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self, askFile == path, retryOffer, !engine.isRunning else { return }
+            clickMicrophone(quiet: true)   // an ambiguous reply leaves approval pending
+        }
+    }
     func finish() {
         guard busy else { return }   // cancelled while the last words landed
         if let old = offerText {
@@ -5807,7 +5908,9 @@ final class App: NSObject, WKScriptMessageHandler {
                 if transcriptKey(response) == "next" { unwarm(); drawing.next(); busy = proc?.isRunning == true; return }
                 hush(keepReply: false, keepWarm: true); typed(response, heard: true); return
             }
-            js("respond", response); return
+            js("respond", response)
+            resumeApprovalListening()
+            return
         }
         if fastBusy || selectionPending {
             let g = stops
@@ -5897,7 +6000,11 @@ final class App: NSObject, WKScriptMessageHandler {
                         guard (3...6).contains(p.count) else { continue }
                         self.retryOffer = p.count >= 5 && p[4] == "retry"
                         self.askNeed = p.count == 6 && !self.retryOffer ? (try? JSONSerialization.jsonObject(with:Data(p[5].utf8))) as? [String:Any] ?? [:] : [:]
-                        self.askFile = p[2]; self.show(); self.js("ask", [p[0], p[1], self.retryOffer ? "retry" : "", self.retryOffer && p.count == 6 ? p[5] : ""]); continue
+                        self.askFile = p[2]; self.show(); self.js("ask", [p[0], p[1], self.retryOffer ? "retry" : "", self.retryOffer && p.count == 6 ? p[5] : ""])
+                        if ["Create this calendar event?", "Create this reminder?"].contains(p[0]) && self.handsFree {
+                            self.askNeed["approval"] = true; self.retryOffer = true; self.clickMicrophone(quiet: true)
+                        }
+                        continue
                     }
                     if line.hasPrefix("⚙ ") {   // "⚙ <key> <true|false>": the AI flips one of Atticus's switches; never pause, and Safe mode only on
                         let p = line.split(separator: " ").map(String.init)
@@ -6678,6 +6785,7 @@ final class Onboarding: NSObject, WKScriptMessageHandler, NSWindowDelegate {
         Onboarding.plan { [weak self] c in
             let need = c["need"] as? String ?? ""
             let devin = (c["client"] as? String) == "devin", pi = (c["client"] as? String) == "pi", server = (c["client"] as? String) == "server"
+            if ["ollama", "codex"].contains(c["client"] as? String ?? "") { Atticus.settings.open(tab: "brain"); return }
             if need.isEmpty, c["ok"] as? Bool == false { Atticus.settings.open(); return }
             if need == "upgrade" { NSWorkspace.shared.open(URL(string: "https://claude.ai/upgrade")!); return }
             var cmd = need == "install"
@@ -6757,6 +6865,7 @@ final class Onboarding: NSObject, WKScriptMessageHandler, NSWindowDelegate {
         case "microphone": return AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         case "speech": return SFSpeechRecognizer.authorizationStatus() == .authorized
         case "calendar": return EKEventStore.authorizationStatus(for: .event) == .fullAccess
+        case "reminders": return EKEventStore.authorizationStatus(for: .reminder) == .fullAccess
         default: return false
         }
     }
@@ -6809,6 +6918,7 @@ final class Onboarding: NSObject, WKScriptMessageHandler, NSWindowDelegate {
         case "microphone": return AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined ? 0 : -1
         case "speech": return SFSpeechRecognizer.authorizationStatus() == .notDetermined ? 0 : -1
         case "calendar": return EKEventStore.authorizationStatus(for: .event) == .notDetermined ? 0 : -1
+        case "reminders": return EKEventStore.authorizationStatus(for: .reminder) == .notDetermined ? 0 : -1
         case "screen": return UserDefaults.standard.bool(forKey: "askedScreen") ? -1 : 0
         case "automation": return bundle(app).map { [OSStatus(errAEEventWouldRequireUserConsent), OSStatus(procNotFound)].contains(Apps.check($0, ask: false)) ? 0 : -1 } ?? -1   // a closed app can't answer yet
         default: return -1
@@ -6859,7 +6969,7 @@ final class Onboarding: NSObject, WKScriptMessageHandler, NSWindowDelegate {
     }
 
     func allow(_ need: String, app: String, done: ((Bool) -> Void)? = nil) {
-        let ids = ["accessibility": "ax", "screen": "screen", "microphone": "mic", "speech": "speech", "calendar": "calendar"]
+        let ids = ["accessibility": "ax", "screen": "screen", "microphone": "mic", "speech": "speech", "calendar": "calendar", "reminders": "reminders"]
         if let id = ids[need] { grant(id, done: done); return }
         if need == "automation" {
             guard let id = Onboarding.bundle(app) else { settings("Automation", point: app); return }
@@ -6892,7 +7002,7 @@ final class Onboarding: NSObject, WKScriptMessageHandler, NSWindowDelegate {
             return
         }
         if b["do"] == "feedback" { Atticus.settings.open(tab: "feedback"); return }
-        if b["do"] == "provider", let c = b["client"], ["claude", "devin", "pi"].contains(c) {   // the plan row's Change provider sheet
+        if b["do"] == "provider", let c = b["client"], ["claude", "devin", "pi", "ollama", "codex"].contains(c) {   // the plan row's Change provider sheet
             Atticus.settings.apply("client", c)
             for k in ["apiBase", "apiKey", "apiModel"] { if let v = b[k] { Atticus.settings.apply(k, v) } }
             Atticus.settings.push(); return checkPlan()
@@ -6949,6 +7059,10 @@ final class Onboarding: NSObject, WKScriptMessageHandler, NSWindowDelegate {
             if EKEventStore.authorizationStatus(for: .event) == .notDetermined { note("macOS popup"); calendar.requestFullAccessToEvents { ok, _ in answered(ok) } }
             else if let done { note("status only"); done(EKEventStore.authorizationStatus(for: .event) == .fullAccess) }
             else { note("System Settings"); settings("Calendars", why: "calendar already answered") }
+        case "reminders":
+            if EKEventStore.authorizationStatus(for: .reminder) == .notDetermined { note("macOS popup"); calendar.requestFullAccessToReminders { ok, _ in answered(ok) } }
+            else if let done { note("status only"); done(EKEventStore.authorizationStatus(for: .reminder) == .fullAccess) }
+            else { note("System Settings"); settings("Reminders", why: "reminders already answered") }
         case "screen":
             // First click: only macOS's own prompt (its button lands on the right list). Opening Settings at the
             // same time put people in the wrong section; later clicks, when macOS won't prompt again, open Settings.
@@ -7687,6 +7801,7 @@ final class SettingsWindow: NSObject, WKScriptMessageHandler, WKNavigationDelega
         js("st.motion(\(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion))")
         var d: [String: Any] = ["prefs": Prefs.d, "mics": microphoneChoices(), "version": Updater.version, "update": Updater.status, "updateRepair": Updater.repair, "updateChecking": Updater.checking || Updater.awaitingRestart, "managedUpdates": Updater.managedByNix,
                                 "hotkeyTaken": !hotkeyRegistered, "dictateHotkeyTaken": dictateKeyOn() && !dictateHotkeyRegistered, "globeTaken": globeKeyTaken()]
+        d["voices"] = readAloudVoiceChoices(); d["listening"] = app.listeningStatus
         let routines = (Prefs.path as NSString).deletingLastPathComponent + "/routines.json"
         d["routines"] = (try? JSONSerialization.jsonObject(with:Data(contentsOf:URL(fileURLWithPath:routines)))) as? [[String:Any]] ?? []
         if let t = NSApp.applicationIconImage?.tiffRepresentation, let png = NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:]) {
@@ -7911,7 +8026,7 @@ final class SettingsWindow: NSObject, WKScriptMessageHandler, WKNavigationDelega
         if k == "meetingNudge", v as? Bool == true, EKEventStore.authorizationStatus(for: .event) != .fullAccess {
             calendar.requestFullAccessToEvents { ok, _ in if !ok { DispatchQueue.main.async { Prefs.set("meetingNudge", false); settings.push() } } }
         }
-        if ["routing", "model", "client", "apiBase", "apiKey", "apiModel"].contains(k) {   // a new key must not reuse a worker started with the old one
+        if ["routing", "model", "client", "apiBase", "apiKey", "apiModel", "ollamaBase", "ollamaModel", "cloudFallback", "codexModel", "fallbackClaudeModel", "conversationStyle"].contains(k) {   // a new key must not reuse a worker started with the old one
             app.dismissUpgrade()
             app.unwarm(); app.js("models", app.modelChoices())
             if meeting.answering == nil {
@@ -7928,6 +8043,7 @@ final class SettingsWindow: NSObject, WKScriptMessageHandler, WKNavigationDelega
             callJS(onboarding.web, "i18n.setLanguage", [Prefs.uiLanguage])
         }
         if k == "speechModel" { app.prepareSpeech() }
+        if k == "speechLanguage" { app.stopWake(); app.prepareSpeech(); app.unwarm() }
         if k == "whisperModel" { Whisper.shared.restart(); send("whisper", Whisper.shared.status()) }
         if k == "improve" { Prefs.set("improveAsked", true) }   // any answer, here or in setup or the card, is the answer
         if k == "speak" { app.unwarm(); if v as? Bool == false { app.shush() } }
@@ -8018,6 +8134,13 @@ final class SettingsWindow: NSObject, WKScriptMessageHandler, WKNavigationDelega
                 let p = py(["--models"], ["ATTICUS_PROBE_BASE":base, "ATTICUS_PROBE_KEY":key]), out = Pipe(); p.standardOutput = out
                 try? p.run(); let d = out.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
                 self?.send("models", ["base":base, "key":key, "list":(try? JSONSerialization.jsonObject(with: d)) as? [String] ?? []])
+            }
+        case "ollamaModels":
+            let base = Prefs.str("ollamaBase")
+            DispatchQueue.global().async { [weak self] in
+                let p = py(["--ollama-models"]), out = Pipe(); p.standardOutput = out
+                try? p.run(); let d = out.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
+                self?.send("ollamaModels", ["base":base, "list":(try? JSONSerialization.jsonObject(with:d)) as? [String] ?? []])
             }
         case "localServers": detectLocalServers { [weak self] found in self?.send("local", found) }
         case "copy": if let text = b["text"] as? String { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string); send("notice", ["text": "Copied."]) }
@@ -8245,6 +8368,62 @@ let meetingPrepPrompt = "Create a factual plain-text brief for my next meeting. 
 
 
 // Structured EventKit backend; the Python tool owns picks and approval cards.
+enum RemindersTool {
+    static func row(_ reminder: EKReminder) -> [String: Any] {
+        let f = ISO8601DateFormatter(); f.timeZone = .current
+        return ["id": reminder.calendarItemIdentifier, "title": reminder.title ?? "", "notes": reminder.notes ?? "",
+                "listID": reminder.calendar.calendarIdentifier, "list": reminder.calendar.title,
+                "writable": reminder.calendar.allowsContentModifications, "completed": reminder.isCompleted,
+                "due": reminder.dueDateComponents?.date.map { f.string(from: $0) } ?? "",
+                "modified": reminder.lastModifiedDate.map { f.string(from: $0) } ?? ""]
+    }
+    static func run(_ data: [String: Any], store: EKEventStore = EKEventStore()) throws -> [String: Any] {
+        guard EKEventStore.authorizationStatus(for: .reminder) == .fullAccess else { return ["need": "reminders"] }
+        let action = data["action"] as? String ?? ""
+        if action == "list" {
+            let semaphore = DispatchSemaphore(value: 0)
+            var reminders: [EKReminder] = []
+            let request = store.fetchReminders(matching: store.predicateForReminders(in: nil)) { rows in reminders = rows ?? []; semaphore.signal() }
+            guard semaphore.wait(timeout: .now() + 15) == .success else { store.cancelFetchRequest(request); return ["error": "Reminders timed out."] }
+            let query = data["query"] as? String ?? "", completed = data["completed"] as? Bool ?? false
+            return ["reminders": reminders.filter { $0.isCompleted == completed && (query.isEmpty || ($0.title ?? "").localizedCaseInsensitiveContains(query)) }.map { row($0) },
+                    "lists": store.calendars(for: .reminder).map { ["id": $0.calendarIdentifier, "title": $0.title, "writable": $0.allowsContentModifications] as [String: Any] }]
+        }
+        guard ["get", "add", "update", "complete", "delete"].contains(action) else { return ["error": "Unknown reminder action."] }
+        let reminder: EKReminder
+        if action == "add" {
+            guard let title = data["title"] as? String, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return ["error": "A title is required."] }
+            let target = (data["listID"] as? String).flatMap { store.calendar(withIdentifier: $0) } ?? (data["listID"] == nil ? store.defaultCalendarForNewReminders() : nil)
+            guard let target, target.allowedEntityTypes.contains(.reminder), target.allowsContentModifications else { return ["error": "Choose a writable reminder list."] }
+            reminder = EKReminder(eventStore: store); reminder.calendar = target; reminder.title = title
+        } else {
+            guard let id = data["id"] as? String, let found = store.calendarItem(withIdentifier: id) as? EKReminder else { return ["error": "Reminder not found. Read it again."] }
+            reminder = found
+            if action == "get" { return ["reminder": row(reminder)] }
+            guard let expected = data["expected"] as? [String: Any], NSDictionary(dictionary: row(reminder)).isEqual(to: expected) else { return ["error": "Reminder changed. Read it and ask for approval again."] }
+            guard reminder.calendar.allowsContentModifications else { return ["error": "This reminder list is read-only."] }
+        }
+        if action == "delete" { let deleted = row(reminder); try store.remove(reminder, commit: true); return ["deleted": deleted] }
+        if let title = data["title"] as? String {
+            guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return ["error": "A title is required."] }
+            reminder.title = title
+        }
+        if let notes = data["notes"] as? String { reminder.notes = notes }
+        if let due = data["due"] as? String {
+            if due.isEmpty { reminder.dueDateComponents = nil; reminder.alarms = nil }
+            else {
+                guard let date = CalendarTool.date(due) else { return ["error": "Use an ISO8601 due date with timezone offset."] }
+                var components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+                components.timeZone = .current; components.calendar = .current
+                reminder.dueDateComponents = components; reminder.alarms = [EKAlarm(absoluteDate: date)]
+            }
+        }
+        if action == "complete" { reminder.isCompleted = true }
+        try store.save(reminder, commit: true)
+        return ["reminder": row(reminder)]
+    }
+}
+
 enum CalendarTool {
     static func date(_ value: Any?) -> Date? {
         guard let text = value as? String else { return nil }
@@ -8260,7 +8439,7 @@ enum CalendarTool {
         return ["id": event.eventIdentifier ?? "", "title": event.title ?? "", "start": f.string(from: event.startDate),
                 "end": f.string(from: event.endDate), "calendarID": event.calendar.calendarIdentifier,
                 "calendar": event.calendar.title, "writable": event.calendar.allowsContentModifications, "allDay": event.isAllDay,
-                "attendees": attendees,
+                "attendees": attendees, "location": event.location ?? "", "notes": event.notes ?? "",
                 "modified": event.lastModifiedDate.map { f.string(from: $0) } ?? ""]
     }
     static func run(_ data: [String: Any], store: EKEventStore = EKEventStore()) throws -> [String: Any] {
@@ -8276,7 +8455,7 @@ enum CalendarTool {
                 ["id": $0.calendarIdentifier, "title": $0.title, "writable": $0.allowsContentModifications] as [String: Any]
             }]
         }
-        guard ["add", "move", "delete"].contains(action) else { return ["error": "Unknown calendar action."] }
+        guard ["add", "move", "update", "delete"].contains(action) else { return ["error": "Unknown calendar action."] }
         let event: EKEvent
         if action == "add" {
             guard let title = data["title"] as? String, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return ["error": "A title is required."] }
@@ -8296,7 +8475,14 @@ enum CalendarTool {
             try store.remove(event, span: .thisEvent, commit: true)
             return ["deleted": data["event"] ?? [:]]
         }
-        guard let start = date(data["start"]), let end = date(data["end"]), end > start else { return ["error": "Use a start and a later end with timezone offsets."] }
+        guard let start = date(data["start"]) ?? (action == "update" ? event.startDate : nil),
+              let end = date(data["end"]) ?? (action == "update" ? event.endDate : nil), end > start else { return ["error": "Use a start and a later end with timezone offsets."] }
+        if let title = data["title"] as? String {
+            guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return ["error": "A title is required."] }
+            event.title = title
+        }
+        if let location = data["location"] as? String { event.location = location }
+        if let notes = data["notes"] as? String { event.notes = notes }
         event.startDate = start; event.endDate = end
         try store.save(event, span: .thisEvent, commit: true)
         return ["event": row(event)]
@@ -10606,6 +10792,15 @@ if CommandLine.arguments.dropFirst() == ["--calendar"] {
         result = try CalendarTool.run(data)
     } catch { result = ["error": "Calendar could not finish: \(error.localizedDescription)"] }
     if let json = try? JSONSerialization.data(withJSONObject: result), let text = String(data: json, encoding: .utf8) { print(text) }
+    exit(0)
+}
+if CommandLine.arguments.dropFirst() == ["--reminders"] {
+    let result: [String: Any]
+    do {
+        guard let data = try JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile()) as? [String: Any] else { throw Hands.Failure("Expected a reminder JSON object.") }
+        result = try RemindersTool.run(data)
+    } catch { result = ["error": "Reminders could not finish: \(error.localizedDescription)"] }
+    if let json = try? JSONSerialization.data(withJSONObject: result) { print(String(decoding: json, as: UTF8.self)) }
     exit(0)
 }
 if CommandLine.arguments.count >= 2, CommandLine.arguments[1] == "--hands" { exit(Hands.cli(Array(CommandLine.arguments.dropFirst(2)))) }

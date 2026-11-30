@@ -66,21 +66,22 @@ console.log('translation engine passed');
     def test_automatic_speech_stays_english_and_wake_word_is_unchanged(self):
         swift = (ROOT / 'Atticus.swift').read_text()
         helper = swift[swift.index('func supportedSpeechLocale('):swift.index('\nfunc applySharing')]
-        self.assertIn('language: String = Prefs.str("uiLanguage") == "auto" ? "en" : Prefs.uiLanguage', helper)
+        self.assertIn('language: String = Prefs.speechLanguage', helper)
         prepare = swift[swift.index('    func prepareSpeech()'):swift.index('    var text =')]
-        self.assertIn('let choice = Prefs.str("uiLanguage")', prepare)
-        self.assertIn('let language = choice == "auto" ? "en" : Prefs.uiLanguage', prepare)
+        self.assertIn('let choice = Prefs.speechLanguage', prepare)
+        self.assertIn('let language = choice', prepare)
         self.assertIn('supportedSpeechLocale(locales, language: language)', prepare)
-        self.assertIn('if choice != Prefs.str("uiLanguage")', prepare)
+        self.assertIn('if choice != Prefs.speechLanguage', prepare)
         self.assertEqual(swift.count('SFSpeechRecognizer(locale: Locale(identifier: "en-US"))'), 2)
 
     def test_speech_uses_exact_engine_locale_or_english(self):
         swift = (ROOT / 'Atticus.swift').read_text()
         helper = swift[swift.index('func supportedSpeechLocale('):swift.index('\nfunc applySharing')]
         resolver = swift[swift.index('    static func resolveUILanguage('):swift.index('    static func num(')]
+        speech = swift[swift.index('    static var speechLanguage:'):swift.index('    static var uiLanguage:')]
         temp = tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup)
         source = Path(temp.name) / 'locales.swift'
-        source.write_text('import Foundation\nenum Prefs { static var uiLanguage = "en"; static var choice = "auto"; static func str(_ key: String) -> String { choice }\n' + resolver + '}\n' + helper + '''
+        source.write_text('import Foundation\nenum Prefs { static var uiLanguage = "en"; static var choice = "auto"; static var selected = "interface"; static func str(_ key: String) -> String { key == "speechLanguage" ? selected : choice }\n' + speech + resolver + '}\n' + helper + '''
 for code in ["it", "es", "fr", "de"] {
     let exact = Locale(identifier: code + "-CH")
     Prefs.uiLanguage = code; Prefs.choice = "auto"
@@ -95,6 +96,12 @@ for code in ["it", "es", "fr", "de"] {
 precondition(supportedSpeechLocale([Locale(identifier:"en-GB")], language:"en").identifier == "en-US")
 precondition(supportedSpeechLocale([], language:"it").identifier == "en-US")
 precondition(Prefs.resolveUILanguage("zh-Hans") == "en")
+Prefs.uiLanguage = "en"; Prefs.choice = "auto"; Prefs.selected = "pt-BR"
+let brazil = Locale(identifier:"pt_BR"), portugal = Locale(identifier:"pt_PT")
+precondition(supportedSpeechLocale([portugal,brazil]) == brazil)
+precondition(Prefs.uiLanguage == "en", "speech choice changed the interface")
+Prefs.selected = "pt-PT"
+precondition(supportedSpeechLocale([brazil,portugal]) == portugal)
 print("locale selection passed")
 ''')
         result = subprocess.run(['swift', str(source)], capture_output=True, text=True, timeout=30)

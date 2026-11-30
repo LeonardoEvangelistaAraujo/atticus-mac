@@ -127,7 +127,7 @@ class OnboardingMatchesAppTests(unittest.TestCase):
     def test_read_aloud_defaults_on_and_preserves_saved_choices(self):
         from tests import run_swift
         source = (ROOT / 'Atticus.swift').read_text()
-        prefs = source[source.index('enum Prefs {'):source.index('// Only an explicit language choice')]
+        prefs = source[source.index('enum Prefs {'):source.index('func supportedSpeechLocale(')]
         for choice in (None, False, True):
             with tempfile.TemporaryDirectory() as folder:
                 if choice is not None:

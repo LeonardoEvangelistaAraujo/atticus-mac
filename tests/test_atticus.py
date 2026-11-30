@@ -1998,7 +1998,7 @@ time.sleep(30)
 ''')
             fake.chmod(0o755)
             runner = root / 'run.py'
-            runner.write_text("import atticus\natticus.pref=lambda k,d: 'pi' if k=='client' else False if k=='safe' else d\natticus.run_pi('test')\n")
+            runner.write_text("import atticus, os\nos.environ['PATH'] = " + repr(str(root) + os.pathsep) + " + os.environ['PATH']\natticus.pref=lambda k,d: 'pi' if k=='client' else False if k=='safe' else d\natticus.run_pi('test')\n")
             p = subprocess.Popen([sys.executable, str(runner)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                  env={**os.environ, 'PATH': str(root) + os.pathsep + os.environ['PATH'],
                                       'ATTICUS_DIR': str(root), 'PYTHONPATH': str(Path(atticus.ME).parent)})

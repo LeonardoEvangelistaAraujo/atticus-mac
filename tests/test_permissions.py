@@ -104,7 +104,7 @@ struct SFSpeechRecognizer {
     static func authorizationStatus() -> Status { value }
 }
 struct EKEventStore {
-    enum Kind { case event }
+    enum Kind { case event, reminder }
     static var value = Status.notDetermined
     static func authorizationStatus(for: Kind) -> Status { value }
 }
@@ -151,7 +151,7 @@ func set(_ need: String, _ state: Int) {
     ax = state == 1; screen = state == 1; UserDefaults.askedScreen = state != 0
     Apps.value = state == 0 ? errAEEventWouldRequireUserConsent : state == 1 ? 0 : -1743
 }
-for need in ["microphone", "speech", "screen", "automation", "calendar", "accessibility"] {
+for need in ["microphone", "speech", "screen", "automation", "calendar", "reminders", "accessibility"] {
     for state in [0, 1, -1] {
         set(need, state)
         let expected = need == "accessibility" && state == 0 ? -1 : state
@@ -162,7 +162,7 @@ for need in ["microphone", "speech", "screen", "automation", "calendar", "access
         precondition(gate.prompts == (expected == 0 ? 1 : 0) && gate.settings == 0)
     }
 }
-for need in ["microphone", "speech", "screen", "automation", "calendar", "accessibility"] {
+for need in ["microphone", "speech", "screen", "automation", "calendar", "reminders", "accessibility"] {
     set(need, -1)
     let gate = Onboarding(); var results: [Bool] = []
     gate.onSettings = { set(need, 1) }
